@@ -2703,8 +2703,26 @@ pub fn run() {
             store_library_changed,
             menus::menu_hover
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Kryoto Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while running Kryoto Desktop")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            match event {
+                tauri::RunEvent::Opened { urls } => {
+                    for url in urls {
+                        if url.scheme() == links::SCHEME {
+                            links::deliver(app, url.as_str());
+                        }
+                    }
+                }
+                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                    system::show_main(app);
+                }
+                _ => {}
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

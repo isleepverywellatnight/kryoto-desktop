@@ -28,11 +28,11 @@ pub fn viewport_scale(physical_width: u32, css_width: Option<f64>) -> Option<f64
     css_scale(Some(f64::from(physical_width) / width))
 }
 
-/// Keep Windows' page DPR; on Linux measure the zoomed shell's actual scale.
+/// Keep Windows' page DPR; on Linux/macOS measure the zoomed shell's actual scale.
 pub fn shell_scale(window: &tauri::Window, scale: Option<f64>, css_width: Option<f64>) -> Result<Option<f64>, String> {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         let width = window.inner_size().map_err(|e| e.to_string())?.width;
-        Ok(viewport_scale(width, css_width))
+        Ok(viewport_scale(width, css_width).or_else(|| css_scale(scale)))
     } else {
         Ok(css_scale(scale))
     }

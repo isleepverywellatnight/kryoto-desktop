@@ -208,8 +208,25 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// This machine's id (systemd's, or D-Bus's), or the host's name.
+/// This machine's id (IOPlatformUUID on macOS, systemd/D-Bus on Linux), or the host's name.
 fn machine_id() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains("IOPlatformUUID") {
+                if let Some(uuid) = line.split('"').nth(3) {
+                    let uuid = uuid.trim();
+                    if !uuid.is_empty() {
+                        return uuid.to_string();
+                    }
+                }
+            }
+        }
+    }
     for p in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
         if let Ok(id) = std::fs::read_to_string(p) {
             let id = id.trim();

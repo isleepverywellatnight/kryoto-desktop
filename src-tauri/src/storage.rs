@@ -52,22 +52,50 @@ fn disk_space_of(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// The drive a path is on, as the player knows it: `C:` on Windows, the
-/// mount point it lives under elsewhere (`/`, `/home`, `/mnt/games`).
+/// mount point it lives under elsewhere (`/`, `/home`, `/mnt/games`, `/Volumes/...`).
 fn drive_of(path: &Path) -> String {
     if let Some(Component::Prefix(p)) = path.components().next() {
         // A canonical path spells its drive \\?\C:, which is no name for a person.
         return p.as_os_str().to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_uppercase();
     }
-    let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    mounts
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(1))
-        // /proc/mounts writes a space in a path as \040.
-        .map(|m| m.replace("\\040", " "))
-        .filter(|m| full.starts_with(m))
-        .max_by_key(|m| m.len())
-        .unwrap_or_else(|| "/".into())
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut p = path.to_path_buf();
+        while !p.exists() {
+            let Some(parent) = p.parent() else { break };
+            if parent.as_os_str().is_empty() {
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        let target = p.canonicalize().unwrap_or(p);
+        if let Ok(c) = std::ffi::CString::new(target.as_os_str().as_bytes()) {
+            let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: `c` is a NUL-terminated path and `s` is a zeroed out-parameter.
+            if unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0 {
+                // SAFETY: `f_mntonname` is a NUL-terminated C string inside `statfs`.
+                let mnt = unsafe { std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()) }.to_string_lossy().into_owned();
+                if !mnt.is_empty() {
+                    return mnt;
+                }
+            }
+        }
+        "/".into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        mounts
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            // /proc/mounts writes a space in a path as \040.
+            .map(|m| m.replace("\\040", " "))
+            .filter(|m| full.starts_with(m))
+            .max_by_key(|m| m.len())
+            .unwrap_or_else(|| "/".into())
+    }
 }
 
 /// The game's own folder inside the innermost library folder that holds it:

@@ -527,11 +527,18 @@ pub fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         // For when the window cannot be used: the pet in the way (KB-0369),
         // or a window that stays black on NVIDIA (KB-0377).
         let hide_pet = MenuItem::with_id(app, "tray-hide-pet", "Hide the pet", true, None::<&str>)?;
+        #[cfg(target_os = "linux")]
         let safe = MenuItem::with_id(app, "tray-safe-graphics", "Start in compatible graphics", true, None::<&str>)?;
         let sep_safe = PredefinedMenuItem::separator(app)?;
         let exit = MenuItem::with_id(app, "tray-exit", "Exit Kryoto", true, None::<&str>)?;
         let sep_top = PredefinedMenuItem::separator(app)?;
-        Menu::with_items(app, &[&open, &sep_top, &store, &library, &downloads, &settings, &sep, &hide_pet, &safe, &sep_safe, &exit])?
+        #[cfg(target_os = "linux")]
+        let items: [&dyn tauri::menu::IsMenuItem<R>; 12] = [&open, &sep_top, &store, &library, &downloads, &settings, &sep, &hide_pet, &safe, &sep_safe, &exit, &sep_top][..11].try_into().unwrap();
+        #[cfg(target_os = "linux")]
+        let built = Menu::with_items(app, &items)?;
+        #[cfg(not(target_os = "linux"))]
+        let built = Menu::with_items(app, &[&open, &sep_top, &store, &library, &downloads, &settings, &sep, &hide_pet, &sep_safe, &exit])?;
+        built
     };
     let mut builder = TrayIconBuilder::with_id("kryoto")
         // The channel keeps the name right in a dev or Preview build (channel.rs).
@@ -1079,7 +1086,54 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|_| "No home folder.".to_string())?;
+    let label = if cfg!(debug_assertions) {
+        "to.kryo.desktop.dev"
+    } else if crate::channel::PREVIEW {
+        "to.kryo.desktop.preview"
+    } else {
+        "to.kryo.desktop"
+    };
+    let dir = std::path::Path::new(&home).join("Library/LaunchAgents");
+    let file = dir.join(format!("{label}.plist"));
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>Label</key>\n\
+             \t<string>{label}</string>\n\
+             \t<key>ProgramArguments</key>\n\
+             \t<array>\n\
+             \t\t<string>{}</string>\n\
+             \t\t<string>--tray</string>\n\
+             \t</array>\n\
+             \t<key>RunAtLoad</key>\n\
+             \t<true/>\n\
+             </dict>\n\
+             </plist>\n",
+            xml_escape(&exe.to_string_lossy())
+        );
+        std::fs::write(&file, plist).map_err(|e| e.to_string())
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "No home folder.".to_string())?;
     let dir = std::path::Path::new(&home).join(".config/autostart");
@@ -1122,8 +1176,22 @@ pub fn os_dark() -> Option<bool> {
     (rc == 0).then_some(value == 0)
 }
 
+/// macOS Appearance preference (`Dark` when dark mode is enabled, absent when light).
+#[cfg(target_os = "macos")]
+pub fn os_dark() -> Option<bool> {
+    let out = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("dark"))
+    } else {
+        Some(false)
+    }
+}
+
 /// GNOME's (and most desktops') color-scheme preference.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn os_dark() -> Option<bool> {
     let mut cmd = std::process::Command::new("gsettings");
     cmd.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
