@@ -783,6 +783,7 @@ export function steamLine(game: LibraryGame, entry: number | null): string {
 
 export const isWindowsHost = () => /Windows/i.test(navigator.userAgent)
 export const isLinuxHost = () => /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+export const isMacHost = () => /Mac OS X|Macintosh/i.test(navigator.userAgent)
 
 type HighEntropy = { getHighEntropyValues(hints: string[]): Promise<{ platformVersion?: string }> }
 /**

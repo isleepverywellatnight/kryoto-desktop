@@ -13,6 +13,7 @@ import {
   hasChoice,
   startEntry,
   waysToPlay,
+  isLinuxHost,
   isWindowsHost,
   library,
   presetFor,
@@ -36,7 +37,7 @@ type Tab = 'general' | 'artwork' | 'compat' | 'controller' | 'files' | 'versions
 const TABS = [
   ['general', 'General'],
   ['artwork', 'Artwork'],
-  ...(isWindowsHost() ? [] : ([['compat', 'Compatibility']] as const)),
+  ...(!isWindowsHost() ? ([['compat', 'Compatibility']] as const) : []),
   ['files', 'Installed files'],
   // The emulator and the fixes: named for what is switched there, not hidden under Repair.
   ['repair', 'Emulator & fixes'],
@@ -348,7 +349,7 @@ export function GameProperties({
               </div>
               ) : null}
             </Section>
-            {!windows ? (
+            {isLinuxHost() ? (
               <Section title="MangoHud" hint="The frame rate and load overlay, for this game alone. It shows when MangoHud is installed.">
                 <Segmented
                   label="MangoHud in this game"
@@ -395,7 +396,7 @@ export function GameProperties({
                     openSettingsSection('compat', 'run-windows-games-with')
                   }}
                 >
-                  Settings, Compatibility
+                  Settings, Running games
                 </button>
                 .
               </p>

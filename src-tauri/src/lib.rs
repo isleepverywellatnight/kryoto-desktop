@@ -74,6 +74,8 @@ mod storage;
 mod system;
 mod text_size;
 mod vr;
+#[cfg(unix)]
+mod wine_session;
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::Builder as PluginBuilder;

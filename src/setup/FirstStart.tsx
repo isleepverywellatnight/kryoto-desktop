@@ -11,7 +11,7 @@ import { call, errorText, isTauri } from '@/lib/bridge'
 import { settingsApi, useSettings, type Settings } from '@/lib/settings'
 import { formatBytes } from '@/lib/downloads'
 import { pickPath } from '@/lib/pick'
-import { isWindowsHost } from '@/lib/library'
+import { isMacHost, isWindowsHost } from '@/lib/library'
 import { setSoundsOn, soundsOn, play } from '@/lib/sound'
 import { fetchReleaseIntro, introId, IntroVideo, markShown, type ReleaseIntroData } from '@/ui/ReleaseIntro'
 import { WHATS_NEW, type WhatsNewPlace } from '@/ui/FeatureNotice'
@@ -423,10 +423,19 @@ function DefenderStep() {
   )
 }
 
-/** Proton for Windows games: what Linux needs before a game can start. Settings, Compatibility has it too. */
+/** Compatibility runtime for Windows games (Proton on Linux; Wine / GPTK on macOS). */
 function ProtonStep({ settings }: { settings: Settings }) {
+  const mac = isMacHost()
   return (
-    <Page icon={null} title="Windows games on Linux" text="Most games are made for Windows. Proton runs them here, and Kryoto can get it for you. Leave it, and Settings, Running games has it later.">
+    <Page
+      icon={null}
+      title={mac ? 'Windows games on macOS' : 'Windows games on Linux'}
+      text={
+        mac
+          ? 'Most games are made for Windows. Kryoto can get a Wine runtime for you, or pick CrossOver, Whisky, or Wine. Leave it, and Settings, Running games has it later.'
+          : 'Most games are made for Windows. Proton runs them here, and Kryoto can get it for you. Leave it, and Settings, Running games has it later.'
+      }
+    >
       <div className="w-full text-left">
         <ProtonSection defaultTool={settings.defaultCompatTool} onDefaultTool={(tool) => void save({ defaultCompatTool: tool })} />
       </div>

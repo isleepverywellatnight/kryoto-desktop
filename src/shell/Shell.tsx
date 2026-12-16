@@ -934,8 +934,8 @@ export function Shell({ startPage, account, browser, inbox: inboxState }: { star
     ...(onBar ? [] : [{ label: 'Open folder', icon: <FolderOpen />, onSelect: () => void library.openFolder(g.installDir) }]),
     ...(!plainPath(g.installDir) ? [{ label: 'Rename folder', hint: 'Plain letters', icon: <PenLine />, disabled: lib.running.has(g.id), onSelect: () => plainFolder(g) }] : []),
     ...(onBar ? [] : [{ label: 'Create desktop shortcut', icon: <Monitor />, onSelect: () => makeShortcut(g) }]),
-    // Where Wine or Proton keeps this game's Windows: saves, settings, crash
-    // dumps. Linux only; Windows runs the game itself.
+    // Where Wine, GPTK or CrossOver keeps this game's Windows: saves, settings,
+    // crash dumps. Windows runs the game itself.
     ...(!isWindowsHost()
       ? [
           {

@@ -5,7 +5,7 @@ import { Wand2, Bell, Cloud, Download, FolderInput, HardDrive, Heart, LogOut, Me
 import { AsciiBar, Button, Caption, Check, Dropdown, Section, Segmented, inputCls } from '@/ui'
 import { call, errorText, on } from '@/lib/bridge'
 import { displayApi, GAME_LANGUAGES, PLAYER_NAME_MAX, settingsApi, stillBackgrounds, useDisplayState, useSettings, type DisplayMode, PET_MASCOTS, PET_SIZES, type PetMascot, type Settings } from '@/lib/settings'
-import { isWindowsHost } from '@/lib/library'
+import { isMacHost, isWindowsHost } from '@/lib/library'
 import { browserNavigate, isTauri, mountStore, openBigPicture, openSetup, openStorePage, placeMainStore, STORE_HOME } from '@/lib/window'
 import type { Account } from '@/hooks/useAccount'
 import type { BrowserPageState } from '@/hooks/useBrowserPage'
@@ -422,7 +422,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
         ) : null}
         {section === 'general' ? (
           <>
-            <Section title="Setup" hint={`Where games go, ${isWindowsHost() ? 'Windows Security' : 'Proton for Windows games'}, the theme and the extras, one step at a time.`}>
+            <Section title="Setup" hint={`Where games go, ${isWindowsHost() ? 'Windows Security' : isMacHost() ? 'Wine for Windows games' : 'Proton for Windows games'}, the theme and the extras, one step at a time.`}>
               <Button className="w-fit" onClick={openSetup}>
                 <Wand2 className="size-3.5" />
                 Open setup

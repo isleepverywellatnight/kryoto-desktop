@@ -1,13 +1,22 @@
 import { useEffect, useState } from 'react'
 import { Dropdown, inputCls } from '@/ui'
 import { call } from '@/lib/bridge'
+import { isMacHost } from '@/lib/library'
 
-export type CompatTool = { name: string; path: string; kind: 'proton' | 'umu' | 'wine' }
+export type CompatTool = { name: string; path: string; kind: 'proton' | 'umu' | 'wine' | 'gptk' | 'crossover' }
+
+const KIND_LABEL: Record<CompatTool['kind'], string> = {
+  proton: 'Proton',
+  umu: 'umu',
+  gptk: 'GPTK',
+  crossover: 'CrossOver',
+  wine: 'Wine',
+}
 
 const AUTO = '__auto__'
 const CUSTOM = '__custom__'
 
-/** Every Wine and Proton found on this computer, for the dropdowns. */
+/** Every Wine, GPTK, CrossOver and Proton build found on this computer, for the dropdowns. */
 export function useCompatTools() {
   const [tools, setTools] = useState<CompatTool[] | null>(null)
   useEffect(() => {
@@ -19,9 +28,8 @@ export function useCompatTools() {
 }
 
 /**
- * Steam's compatibility-tool list: the Proton and Wine builds on this
- * computer, newest Proton first, or a path of your own. "Automatic" uses the
- * first one found.
+ * Compatibility-tool list: detected runtimes newest first, or a path of your
+ * own. "Automatic" uses the first one found.
  */
 export function CompatPicker({
   value,
@@ -41,10 +49,11 @@ export function CompatPicker({
     if (tools && value && !tools.some((t) => t.path === value)) setCustom(true)
   }, [tools, value])
 
+  const mac = isMacHost()
   const first = tools?.[0]
   const options = [
     { value: AUTO, label: first ? `${autoLabel} (${first.name})` : autoLabel },
-    ...(tools ?? []).map((t) => ({ value: t.path, label: t.name, hint: t.kind === 'proton' ? 'Proton' : t.kind === 'umu' ? 'umu' : 'Wine' })),
+    ...(tools ?? []).map((t) => ({ value: t.path, label: t.name, hint: KIND_LABEL[t.kind] ?? 'Wine' })),
     { value: CUSTOM, label: 'Another one…' },
   ]
   const current = custom ? CUSTOM : value && known ? value : AUTO
@@ -69,12 +78,16 @@ export function CompatPicker({
           className={inputCls}
           autoFocus={picked}
           value={value ?? ''}
-          placeholder="/path/to/proton or /usr/bin/wine"
+          placeholder={mac ? '/Applications/CrossOver.app or /path/to/wine64' : '/path/to/proton or /usr/bin/wine'}
           onChange={(e) => onChange(e.target.value || null)}
         />
       ) : null}
       {tools && tools.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No Proton or Wine found. Install Steam with Proton, or Wine, then reopen this.</p>
+        <p className="text-xs text-muted-foreground">
+          {mac
+            ? 'No Wine runtime found. Get a runtime above, or install CrossOver, Whisky, or Wine, then reopen this.'
+            : 'No Proton or Wine found. Install Steam with Proton, or Wine, then reopen this.'}
+        </p>
       ) : null}
     </div>
   )

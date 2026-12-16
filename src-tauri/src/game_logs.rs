@@ -272,6 +272,15 @@ fn system_info<R: Runtime>(app: &AppHandle<R>) -> String {
             s.push_str(&format!("Kryoto's renderer: {how}\n"));
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(target_arch = "aarch64") {
+            s.push_str(&format!(
+                "Rosetta 2: {}\n",
+                if crate::compat::has_rosetta() { "installed" } else { "not installed" }
+            ));
+        }
+    }
     s.push_str(&format!("Kryoto Desktop: {}\n", app.package_info().version));
     s
 }
@@ -311,6 +320,18 @@ fn gpus() -> Vec<String> {
         }
         out
     }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(out) = std::process::Command::new("/usr/sbin/system_profiler").arg("SPDisplaysDataType").output() else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix("Chipset Model:"))
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -329,7 +350,7 @@ fn gpus() -> Vec<String> {
         names.dedup();
         names
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
