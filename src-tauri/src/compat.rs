@@ -852,6 +852,28 @@ pub fn compat_tools(app: AppHandle) -> Vec<CompatTool> {
     detect(&app)
 }
 
+/// Best direct Wine/GPTK executable for Windows helper tools (Steamless,
+/// generate_interfaces), skipping Proton/umu and CrossOver wrappers.
+pub fn wine_helper_binary<R: Runtime>(app: &AppHandle<R>, preferred: Option<&str>) -> Option<PathBuf> {
+    let tools = detect(app);
+    wine_helper_in(preferred, &tools)
+}
+
+pub fn wine_helper_in(preferred: Option<&str>, tools: &[CompatTool]) -> Option<PathBuf> {
+    let usable = |p: &Path| p.is_file() && matches!(kind_of(p), "wine" | "gptk");
+    if let Ok(Some(resolved)) = resolve_tool(preferred, tools) {
+        if usable(&resolved) {
+            return Some(resolved);
+        }
+    }
+    tools
+        .iter()
+        .map(|t| PathBuf::from(&t.path))
+        .find(|p| usable(p))
+        .or_else(|| on_path("wine64"))
+        .or_else(|| on_path("wine"))
+}
+
 /// What Settings > Compatibility shows.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1741,6 +1763,9 @@ mod tests {
             first_tag_from_releases_page("Sikarugir-App/d9vk", r#"<a href="/Sikarugir-App/d9vk/releases/tag/v1.10.3-20250511">tag</a>"#),
             Some("v1.10.3-20250511".into())
         );
+
+        // wine_helper_in picks managed Wine Staging even if default points to CrossOver.
+        assert_eq!(wine_helper_in(Some(&cx.to_string_lossy()), &found2), Some(staging_wine));
 
         let _ = std::fs::remove_dir_all(&root);
     }

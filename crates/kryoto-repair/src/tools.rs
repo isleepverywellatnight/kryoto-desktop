@@ -135,6 +135,9 @@ pub struct ToolPaths {
     /// `wine` executable. Default: whatever is on PATH. Ignored on Windows.
     #[serde(default)]
     pub wine: Option<String>,
+    /// Isolated prefix for running Windows repair helper tools via Wine.
+    #[serde(default)]
+    pub wine_prefix: Option<PathBuf>,
 }
 
 impl ToolPaths {
@@ -144,6 +147,25 @@ impl ToolPaths {
 
     pub fn wine(&self) -> &str {
         self.wine.as_deref().unwrap_or("wine")
+    }
+
+    /// Build the command for `tool`, attaching the configured Wine prefix and
+    /// clean macOS/Wine defaults when invoking a Windows helper on Unix.
+    pub fn command_for(&self, tool: &Tool) -> Command {
+        let mut cmd = tool.command(self.wine(), self.dotnet());
+        if tool.launch == Launch::Wine {
+            if let Some(prefix) = &self.wine_prefix {
+                let _ = std::fs::create_dir_all(prefix);
+                cmd.env("WINEPREFIX", prefix);
+            }
+            cmd.env("WINEDLLOVERRIDES", "winemenubuilder.exe=d");
+            if cfg!(target_os = "macos") {
+                cmd.env("WINEMSYNC", "1")
+                    .env("WINEESYNC", "1")
+                    .env("ROSETTA_ADVERTISE_AVX", "1");
+            }
+        }
+        cmd
     }
 
     /// gbe_fork's emulator DLL for the given architecture.
@@ -418,4 +440,33 @@ fn is_ascii_art(line: &str) -> bool {
     }
     let alnum = solid.iter().filter(|c| c.is_alphanumeric()).count();
     alnum * 5 < solid.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_for_attaches_wine_runner_and_prefix() {
+        let pfx = std::env::temp_dir().join(format!("kryoto-repair-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pfx);
+        let paths = ToolPaths {
+            wine: Some("/opt/wine/bin/wine".into()),
+            wine_prefix: Some(pfx.clone()),
+            ..Default::default()
+        };
+        let tool = Tool {
+            name: "generate_interfaces",
+            path: PathBuf::from("/tmp/generate_interfaces_x64.exe"),
+            launch: Launch::Wine,
+        };
+        let cmd = paths.command_for(&tool);
+        let std_cmd = cmd.as_std();
+        assert_eq!(std_cmd.get_program(), std::ffi::OsStr::new("/opt/wine/bin/wine"));
+        let envs: Vec<_> = std_cmd.get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new("WINEPREFIX"), Some(pfx.as_os_str()))));
+        assert!(envs.contains(&(std::ffi::OsStr::new("WINEDLLOVERRIDES"), Some(std::ffi::OsStr::new("winemenubuilder.exe=d")))));
+        assert!(pfx.is_dir());
+        let _ = std::fs::remove_dir_all(&pfx);
+    }
 }
