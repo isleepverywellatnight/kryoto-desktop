@@ -266,6 +266,20 @@ pub async fn apply<F: Fn(&str, Option<u8>) + Send + Sync>(
     identity: &EmuIdentity,
     progress: F,
 ) -> Result<RepairReport, String> {
+    apply_with_wine(root, cache, trusted_slug, source, identity, None, progress).await
+}
+
+/// Apply a repair using an optional host Wine binary for running Windows helper
+/// tools (`generate_interfaces`, `Steamless`) on Unix platforms.
+pub async fn apply_with_wine<F: Fn(&str, Option<u8>) + Send + Sync>(
+    root: &Path,
+    cache: &Path,
+    trusted_slug: Option<&str>,
+    source: Emulator,
+    identity: &EmuIdentity,
+    wine_runner: Option<&Path>,
+    progress: F,
+) -> Result<RepairReport, String> {
     progress("Checking if I am inside a game folder", None);
     let root = root
         .canonicalize()
@@ -302,7 +316,13 @@ pub async fn apply<F: Fn(&str, Option<u8>) + Send + Sync>(
         originals.push((dll.clone(), original));
     }
     let _guard = journal::lock(&root)?;
-    let tools = release::install(&client, cache, source, &progress).await?;
+    let mut tools = release::install(&client, cache, source, &progress).await?;
+    if let Some(wine) = wine_runner {
+        tools.paths.wine = Some(wine.to_string_lossy().into_owned());
+        tools.paths.wine_prefix = Some(cache.join("wine-prefix"));
+    } else if cfg!(not(windows)) && tools.paths.wine_prefix.is_none() {
+        tools.paths.wine_prefix = Some(cache.join("wine-prefix"));
+    }
     // Reject a plan if Forge would patch a spare DLL that the compatibility scan excluded.
     if crack::find_steam_api_dlls(&root) != evidence.dlls {
         return Err("The Steam DLL layout contains extra SDK or backup copies. Contact support before replacing them.".into());

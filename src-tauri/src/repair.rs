@@ -183,16 +183,20 @@ async fn apply_held<R: Runtime>(
         .map_err(|e| e.to_string())?
         .join("repair-tools");
     let settings = crate::settings::load(&app);
+    let wine_runner = (!cfg!(windows))
+        .then(|| crate::compat::wine_helper_binary(&app, before.compat_tool.as_deref().or(settings.default_compat_tool.as_deref())))
+        .flatten();
     let mut identity = EmuIdentity::default();
     if !settings.player_name.trim().is_empty() {
         identity.account_name = settings.player_name.clone();
     }
-    let mut report = match repair::apply(
+    let mut report = match repair::apply_with_wine(
         &root,
         &cache,
         Some(slug),
         source,
         &identity,
+        wine_runner.as_deref(),
         |text, percent| progress(&app, &game_id, text, percent),
     )
     .await

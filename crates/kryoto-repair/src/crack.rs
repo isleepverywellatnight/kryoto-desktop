@@ -1590,7 +1590,7 @@ async fn generate_interfaces(
         path: gen,
         launch: windows_exe_launch(),
     };
-    let mut cmd = tool.command(paths.wine(), paths.dotnet());
+    let mut cmd = paths.command_for(&tool);
     // The dll by absolute path, because the working directory is no longer its
     // folder.
     cmd.arg(dll).current_dir(&scratch);
@@ -1655,7 +1655,7 @@ async fn run_steamless_over_tree(
             path: steamless.clone(),
             launch: windows_exe_launch(),
         };
-        let mut cmd = tool.command(paths.wine(), paths.dotnet());
+        let mut cmd = paths.command_for(&tool);
         cmd.args(["--quiet", "--realign", "--recalcchecksum"])
             .arg(exe);
 
