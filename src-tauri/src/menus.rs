@@ -342,7 +342,7 @@ pub async fn menu_ready(app: AppHandle, menu: String, width: f64, height: f64, s
     // The measured shell scale includes display scaling and text zoom on Linux.
     // Older callers without a viewport measurement retain the text-size fallback.
     let z = crate::text_size::css_to_logical();
-    let inner = if cfg!(target_os = "linux") && css.is_none() {
+    let inner = if cfg!(any(target_os = "linux", target_os = "macos")) && css.is_none() {
         let l = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(window.scale_factor().map_err(|e| e.to_string())?);
         tauri::LogicalSize::new(l.width / z, l.height / z)
     } else {
@@ -352,7 +352,7 @@ pub async fn menu_ready(app: AppHandle, menu: String, width: f64, height: f64, s
     // The menu measured itself in its own CSS pixels. Where its ratio differs
     // from the shell's (a monitor with another scale it has not caught up
     // with), sized in the shell's units it came out narrow and cut its text.
-    let ratio = if cfg!(target_os = "linux") {
+    let ratio = if cfg!(any(target_os = "linux", target_os = "macos")) {
         // Both views have the same text zoom. Their raw DPR may omit that zoom.
         1.0
     } else {

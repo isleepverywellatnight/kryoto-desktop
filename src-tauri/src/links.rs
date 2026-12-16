@@ -164,7 +164,7 @@ fn register_os() -> Result<(), String> {
 
 /// This program, as something outside it can start it. An AppImage runs from
 /// a temporary mount; $APPIMAGE is the file itself.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn this_app() -> Result<std::path::PathBuf, String> {
     match std::env::var_os("APPIMAGE") {
         Some(p) => Ok(std::path::PathBuf::from(p)),
@@ -172,7 +172,13 @@ pub fn this_app() -> Result<std::path::PathBuf, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn register_os() -> Result<(), String> {
+    // LaunchServices registers kryoto:// from the .app bundle's Info.plist.
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn register_os() -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "No home folder.".to_string())?;
     let dir = std::path::Path::new(&home).join(".local/share/applications");

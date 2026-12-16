@@ -4,7 +4,7 @@ import { FolderInput, FolderOpen, HardDrive, Plus, Star, Trash2 } from '@/ui/pix
 import { AsciiBar, Button, Caption, Check, Dropdown, IconButton, inputCls, Section } from '@/ui'
 import { call, errorText, isTauri, on } from '@/lib/bridge'
 import { formatBytes } from '@/lib/downloads'
-import { isWindowsHost, library } from '@/lib/library'
+import { isMacHost, isWindowsHost, library } from '@/lib/library'
 import { formatLastPlayed } from '@/lib/format'
 import { launcherName } from '@/lib/launchers'
 import { settingsApi } from '@/lib/settings'
@@ -257,7 +257,7 @@ export function StoragePane({ onChanged }: { onChanged: () => void }) {
             <input
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
-              placeholder={isWindowsHost() ? 'D:\\Kryoto Games' : '/home/deck/Games'}
+              placeholder={isWindowsHost() ? 'D:\\Kryoto Games' : isMacHost() ? '/Volumes/Games/Kryoto' : '/home/deck/Games'}
               aria-label="The folder's path"
               className={cn(inputCls, 'min-w-0 grow basis-64')}
             />

@@ -52,9 +52,11 @@ pub(crate) fn file_stem(title: &str) -> String {
 }
 
 /// The link is the whole value at the end of its line (`URL=<link>`, or
-/// `Exec="<app>" <link>`), so `.../hades` is not `.../hades-2`.
+/// `Exec="<app>" <link>`, or `exec open <link>` inside a macOS .app shortcut),
+/// so `.../hades` is not `.../hades-2`.
 fn is_ours(path: &Path, link: &str) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| {
+    let file = if path.is_dir() { path.join("Contents/MacOS/launch") } else { path.to_path_buf() };
+    std::fs::read(file).is_ok_and(|bytes| {
         String::from_utf8_lossy(&bytes).lines().any(|l| {
             l.trim_end().strip_suffix(link).is_some_and(|rest| rest.ends_with('=') || rest.ends_with(char::is_whitespace))
         })
@@ -96,7 +98,7 @@ fn url_file(link: &str, icon: Option<&str>) -> String {
 
 /// The text of a Linux desktop entry. `Exec` is quoted as the specification
 /// asks, and a `%` in a path doubled so it is not read as a field code.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 fn desktop_entry(title: &str, app: &Path, link: &str, icon: Option<&Path>) -> String {
     let name: String = title.chars().filter(|c| !c.is_control()).collect();
     let mut exec = String::new();
@@ -255,6 +257,7 @@ async fn icon_for<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Option<
 }
 
 /// Write the file when its text differs; true when it was written.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn write_if_changed(file: &Path, text: &str) -> Result<bool, String> {
     if std::fs::read(file).is_ok_and(|b| b == text.as_bytes()) {
         return Ok(false);
@@ -291,12 +294,12 @@ async fn rewrite<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, files: &[Pa
 /* ── Linux ─────────────────────────────────────────────────────────── */
 
 /// The applications menu's folder, for this user.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn menu_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share/applications"))
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn menu_entry(game: &LibraryGame) -> Option<PathBuf> {
     Some(menu_dir()?.join(format!("kryoto-game-{}.desktop", game.id)))
 }
@@ -329,14 +332,69 @@ async fn icon_file<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Option
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn entry_text<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Result<String, String> {
     let exe = crate::links::this_app()?;
     let icon = icon_file(app, game).await;
     Ok(desktop_entry(&game.title, &exe, &link_to(game), icon.as_deref()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+async fn create<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Result<&'static str, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = desktop_dir(app).ok_or("Could not find your desktop folder.")?;
+    let link = link_to(game);
+    let bundle = free_path(&dir, &file_stem(&game.title), &game.id, "app", &link);
+    let macos = bundle.join("Contents/MacOS");
+    let resources = bundle.join("Contents/Resources");
+    std::fs::create_dir_all(&macos).map_err(|e| format!("Could not write the shortcut: {e}"))?;
+    std::fs::create_dir_all(&resources).map_err(|e| format!("Could not write the shortcut: {e}"))?;
+    let launch = macos.join("launch");
+    std::fs::write(&launch, format!("#!/bin/sh\nexec /usr/bin/open {link}\n")).map_err(|e| format!("Could not write the shortcut: {e}"))?;
+    let _ = std::fs::set_permissions(&launch, std::fs::Permissions::from_mode(0o755));
+    let mut has_icon = false;
+    if let Some(src_icon) = icon_file(app, game).await {
+        let icns = resources.join("icon.icns");
+        if std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "icns"])
+            .arg(&src_icon)
+            .arg("--out")
+            .arg(&icns)
+            .output()
+            .is_ok_and(|o| o.status.success() && icns.is_file())
+        {
+            has_icon = true;
+        }
+    }
+    let name: String = game.title.chars().filter(|c| !c.is_control()).collect();
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let icon_entry = if has_icon { "\t<key>CFBundleIconFile</key>\n\t<string>icon.icns</string>\n" } else { "" };
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+         \t<key>CFBundleName</key>\n\
+         \t<string>{}</string>\n\
+         \t<key>CFBundleExecutable</key>\n\
+         \t<string>launch</string>\n\
+         \t<key>CFBundleIdentifier</key>\n\
+         \t<string>to.kryo.desktop.shortcut.{}</string>\n\
+         \t<key>CFBundlePackageType</key>\n\
+         \t<string>APPL</string>\n\
+         \t<key>LSUIElement</key>\n\
+         \t<true/>\n\
+         {icon_entry}\
+         </dict>\n\
+         </plist>\n",
+        esc(&name),
+        esc(&game.id),
+    );
+    std::fs::write(bundle.join("Contents/Info.plist"), plist).map_err(|e| format!("Could not write the shortcut: {e}"))?;
+    Ok("desktop")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn create<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Result<&'static str, String> {
     use std::os::unix::fs::PermissionsExt;
     let link = link_to(game);
@@ -356,17 +414,19 @@ async fn create<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Result<&'
     Ok("desktop")
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn trust(file: &Path) {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut gio = std::process::Command::new("gio");
-        crate::linux_open::clean(&mut gio);
-        let _ = gio.arg("set").arg(file).args(["metadata::trusted", "true"]).output();
-    }
+    let mut gio = std::process::Command::new("gio");
+    crate::linux_open::clean(&mut gio);
+    let _ = gio.arg("set").arg(file).args(["metadata::trusted", "true"]).output();
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+async fn rewrite<R: Runtime>(_app: &AppHandle<R>, _game: &LibraryGame, _files: &[PathBuf]) -> usize {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn rewrite<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, files: &[PathBuf]) -> usize {
     let Ok(text) = entry_text(app, game).await else { return 0 };
     let mut written = 0;
@@ -404,12 +464,12 @@ fn ours<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) -> Vec<PathBuf> {
     let stem = file_stem(&game.title);
     let mut files = Vec::new();
     if let Some(dir) = desktop_dir(app) {
-        for extension in ["url", "desktop"] {
+        for extension in ["url", "desktop", "app"] {
             files.push(dir.join(format!("{stem}.{extension}")));
             files.push(dir.join(format!("{stem} ({}).{extension}", game.id)));
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     files.extend(menu_entry(game));
     files.retain(|f| is_ours(f, &link));
     files
@@ -472,7 +532,11 @@ pub fn refresh_all<R: Runtime>(app: &AppHandle<R>) {
 /// The game left the library: its shortcuts would only say so.
 pub fn remove<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame) {
     for file in ours(app, game) {
-        let _ = std::fs::remove_file(file);
+        if file.is_dir() {
+            let _ = std::fs::remove_dir_all(file);
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
     }
     if let Some(dir) = icons_dir(app) {
         let stem = id_stem(game);

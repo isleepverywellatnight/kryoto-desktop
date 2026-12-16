@@ -7062,7 +7062,9 @@ pub fn extract_until(archive: &Path, dest: &Path, progress: &dyn Fn(u64, Option<
 fn needs_newer_7zip(tried: &[String]) -> String {
     #[cfg(windows)]
     let how = "Kryoto could not fetch its own 7-Zip from 7-zip.org. Install 7-Zip (7-zip.org), then press Retry: the download is kept.";
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let how = "Install 7-Zip (for example with `brew install sevenzip`, command `7zz`), then press Retry: the download is kept.";
+    #[cfg(all(unix, not(target_os = "macos")))]
     let how = "Install 7-Zip 23 or newer (the `7zip` package, command `7zz`; the old `p7zip` cannot read it), then press Retry: the download is kept.";
     let tried = if tried.is_empty() { String::new() } else { format!(" ({})", tried.join("; ")) };
     format!("This archive needs a newer 7-Zip than the one built in.{tried} {how}")
@@ -7089,7 +7091,21 @@ pub(crate) fn seven_zip_tools(is_7z: bool) -> Vec<PathBuf> {
         }
         list
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let list = {
+        let _ = is_7z;
+        let mut list: Vec<PathBuf> = ["7zz", "7z", "7za"].into_iter().map(PathBuf::from).collect();
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            for bin in ["7zz", "7z", "7za"] {
+                let p = Path::new(dir).join(bin);
+                if p.is_file() {
+                    list.push(p);
+                }
+            }
+        }
+        list
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
     let list = {
         let _ = is_7z;
         ["7zz", "7z", "7za"].iter().map(PathBuf::from).collect()

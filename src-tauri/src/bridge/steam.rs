@@ -19,7 +19,9 @@
 //! byte for byte is refused, every other shortcut is left exactly as it was,
 //! and a ledger of what was added makes it undoable.
 
-use super::{env_path, Export, ExportGame, ExportList, ExportUser, Incoming, Outgoing, Provider, ReadProblem, Sent};
+#[cfg(debug_assertions)]
+use super::env_path;
+use super::{Export, ExportGame, ExportList, ExportUser, Incoming, Outgoing, Provider, ReadProblem, Sent};
 use crate::library::LibraryGame;
 use kryoto_import::steam::{self as st, NewShortcut, Shortcuts};
 use serde::{Deserialize, Serialize};

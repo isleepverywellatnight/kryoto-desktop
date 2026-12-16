@@ -58,9 +58,9 @@ fn disk_space_of(path: &Path) -> Option<(u64, u64)> {
 
 /// The drive a path is on, as the player knows it: `C:` (or a folder-mounted
 /// volume path) on Windows, the mount point it lives under elsewhere (`/`,
-/// `/home`, `/mnt/games`). Walks up to the nearest existing parent first so a
-/// not-yet-created folder inside a symlinked library folder still resolves to
-/// the real mount point.
+/// `/home`, `/mnt/games`, `/Volumes/...`). Walks up to the nearest existing
+/// parent first so a not-yet-created folder inside a symlinked library folder
+/// still resolves to the real mount point.
 fn drive_of(path: &Path) -> String {
     #[cfg(windows)]
     {
@@ -74,15 +74,34 @@ fn drive_of(path: &Path) -> String {
     }
     let existing = nearest_existing(path).unwrap_or_else(|| path.to_path_buf());
     let full = existing.canonicalize().unwrap_or(existing);
-    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    mounts
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(1))
-        // /proc/mounts writes a space in a path as \040.
-        .map(|m| m.replace("\\040", " "))
-        .filter(|m| full.starts_with(m))
-        .max_by_key(|m| m.len())
-        .unwrap_or_else(|| "/".into())
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(c) = std::ffi::CString::new(full.as_os_str().as_bytes()) {
+            let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: `c` is a NUL-terminated path and `s` is a zeroed out-parameter.
+            if unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0 {
+                // SAFETY: `f_mntonname` is a NUL-terminated C string inside `statfs`.
+                let mnt = unsafe { std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()) }.to_string_lossy().into_owned();
+                if !mnt.is_empty() {
+                    return mnt;
+                }
+            }
+        }
+        "/".into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        mounts
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            // /proc/mounts writes a space in a path as \040.
+            .map(|m| m.replace("\\040", " "))
+            .filter(|m| full.starts_with(m))
+            .max_by_key(|m| m.len())
+            .unwrap_or_else(|| "/".into())
+    }
 }
 
 #[cfg(windows)]

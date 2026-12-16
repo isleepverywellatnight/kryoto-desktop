@@ -599,7 +599,12 @@ fn trash_fits(top: &Path, uid: u32) -> bool {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn bin_on(_folder: &Path, _bytes: u64) -> Bin {
+    Bin::Yes
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn bin_on(_folder: &Path, _bytes: u64) -> Bin {
     Bin::No("This system has no Trash Kryoto can use.".into())
 }
@@ -757,7 +762,28 @@ pub(crate) fn trash(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) fn trash(paths: &[PathBuf]) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let fm = NSFileManager::defaultManager();
+    for path in paths {
+        if std::fs::symlink_metadata(path).is_err() {
+            continue;
+        }
+        let abs = if path.is_absolute() {
+            path.clone()
+        } else {
+            std::env::current_dir().map_err(|e| e.to_string())?.join(path)
+        };
+        let s = NSString::from_str(&abs.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&s);
+        fm.trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|e| e.localizedDescription().to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn trash(_paths: &[PathBuf]) -> Result<(), String> {
     Err("no Trash".into())
 }

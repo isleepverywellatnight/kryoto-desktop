@@ -67,8 +67,9 @@ pub fn factor() -> f64 {
 }
 
 /// Logical pixels per CSS pixel of the shell's page (see the top of this file).
+/// Both WebKitGTK and macOS WKWebView (`pageZoom`) scale CSS pixels relative to logical pixels.
 pub fn css_to_logical() -> f64 {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         factor()
     } else {
         1.0

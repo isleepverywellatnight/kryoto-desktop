@@ -88,7 +88,7 @@ pub fn detect() -> Vec<VrRuntime> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     for (id, name, file) in [
         ("monado", "Monado", "openxr_monado.json"),
         ("wivrn", "WiVRn", "openxr_wivrn.json"),
@@ -130,7 +130,9 @@ fn runtime(id: &str, name: &str, manifest: Option<&Path>, starter: Option<&Path>
 fn steamvr_at(dir: &Path, active: Option<&str>) -> Option<VrRuntime> {
     #[cfg(windows)]
     let (starter, manifest) = (dir.join(r"bin\win64\vrstartup.exe"), dir.join("steamxr_win64.json"));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let (starter, manifest) = (dir.join("bin/osx64/vrstartup"), dir.join("steamxr_macos.json"));
+    #[cfg(all(unix, not(target_os = "macos")))]
     let (starter, manifest) = (dir.join("bin/vrstartup.sh"), dir.join("steamxr_linux64.json"));
     if !starter.is_file() && !manifest.is_file() {
         return None;
@@ -224,7 +226,14 @@ pub fn vdf_paths(text: &str) -> Vec<String> {
 fn openvr_runtime_paths() -> Vec<PathBuf> {
     #[cfg(windows)]
     let file = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"openvr\openvrpaths.vrpath"));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let file = std::env::var_os("HOME")
+        .map(|h| {
+            let h = PathBuf::from(h);
+            let mac = h.join("Library/Application Support/OpenVR/.openvr/openvrpaths.vrpath");
+            if mac.is_file() { mac } else { h.join(".config/openvr/openvrpaths.vrpath") }
+        });
+    #[cfg(all(unix, not(target_os = "macos")))]
     let file = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/openvr/openvrpaths.vrpath"));
     let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return Vec::new() };
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
