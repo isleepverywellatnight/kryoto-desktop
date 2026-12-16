@@ -79,6 +79,8 @@ mod vr;
 mod window_place;
 mod companion;
 mod overlay_sys;
+#[cfg(unix)]
+mod wine_session;
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::Builder as PluginBuilder;

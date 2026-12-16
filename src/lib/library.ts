@@ -88,6 +88,12 @@ export type LibraryGame = {
   runAsAdmin?: boolean
   /** Linux: MangoHud for this game; null follows Settings > Compatibility. */
   mangohud?: boolean | null
+  /** macOS: DirectX 9/10/11 over DXVK/D9VK (Metal); null follows Settings. */
+  macDxvk?: boolean | null
+  /** macOS: Metal performance HUD; null follows Settings. */
+  macMetalHud?: boolean | null
+  /** macOS: WineD3D Vulkan renderer fallback; null follows Settings. */
+  macWined3dVulkan?: boolean | null
   /** The player changed its files: Kryoto stops offering updates and asking to repair it. */
   keepFiles?: boolean
   playtimeSeconds: number
@@ -810,6 +816,7 @@ export function steamLine(game: LibraryGame, entry: number | null): string {
 
 export const isWindowsHost = () => /Windows/i.test(navigator.userAgent)
 export const isLinuxHost = () => /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+export const isMacHost = () => /Mac OS X|Macintosh/i.test(navigator.userAgent)
 
 type HighEntropy = { getHighEntropyValues(hints: string[]): Promise<{ platformVersion?: string }> }
 /**

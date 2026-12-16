@@ -226,7 +226,12 @@ pub fn find_in_folder(dir: &Path, not: u32, before: &HashSet<u32>) -> Option<u32
         let by_exe = p.exe().map(|e| normalise(e).starts_with(&root)).unwrap_or(false);
         let by_cmd = || {
             p.cmd().iter().any(|a| {
-                let path = PathBuf::from(a);
+                let raw = a.to_string_lossy();
+                let unix_z = raw
+                    .strip_prefix("Z:")
+                    .or_else(|| raw.strip_prefix("z:"))
+                    .filter(|rest| rest.starts_with('\\') || rest.starts_with('/'));
+                let path = PathBuf::from(unix_z.map(|r| r.replace('\\', "/")).unwrap_or_else(|| raw.into_owned()));
                 normalise(&path).starts_with(&root) && path.is_file()
             })
         };

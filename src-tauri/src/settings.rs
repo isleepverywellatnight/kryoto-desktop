@@ -98,6 +98,16 @@ pub struct Settings {
     pub linux_gamemode: bool,
     /// Linux: Proton-GE's FSR upscaling at lower fullscreen resolutions.
     pub linux_fsr: bool,
+    /// macOS: use MSync synchronization (`WINEMSYNC` / `WINEESYNC`) in Wine/GPTK.
+    pub mac_msync: bool,
+    /// macOS: show Apple's Metal Performance HUD (`MTL_HUD_ENABLED=1`).
+    pub mac_metal_hud: bool,
+    /// macOS: advertise AVX/AVX2 CPU features under Rosetta 2 (`ROSETTA_ADVERTISE_AVX=1`).
+    pub mac_rosetta_avx: bool,
+    /// macOS: translate DirectX 10/11 (and 9 via D9VK) to Metal when not using CrossOver or D3DMetal.
+    pub mac_dxvk: bool,
+    /// macOS: route WineD3D (older DirectX 1-9 without DXVK) through Vulkan/MoltenVK instead of OpenGL.
+    pub mac_wined3d_vulkan: bool,
     /// Linux: the welcome screen's wall and the Store's animations hold
     /// still. None until the player picks: then on while drawing on the CPU
     /// (display_env.rs `still_backgrounds`).
@@ -311,6 +321,11 @@ impl Default for Settings {
             linux_mangohud: false,
             linux_gamemode: false,
             linux_fsr: false,
+            mac_msync: true,
+            mac_metal_hud: false,
+            mac_rosetta_avx: true,
+            mac_dxvk: true,
+            mac_wined3d_vulkan: true,
             still_backgrounds: None,
             connections_v2: true,
             player_name_mode: crate::player_name::Mode::Account,
@@ -873,5 +888,14 @@ mod tests {
         let order = ["Gofile", " kryoto ", "", "gofile", "Pixeldrain"].map(String::from);
         assert_eq!(clean_download_order(&order), ["Gofile", "kryoto", "Pixeldrain"]);
         assert!(Settings::default().download_order.is_empty());
+    }
+
+    #[test]
+    fn macos_compat_defaults_stay_enabled_when_upgrading_old_settings() {
+        let upgraded: Settings = serde_json::from_str(r#"{"connections":16}"#).unwrap();
+        assert!(upgraded.mac_msync);
+        assert!(upgraded.mac_rosetta_avx);
+        assert!(upgraded.mac_dxvk);
+        assert!(!upgraded.mac_metal_hud);
     }
 }

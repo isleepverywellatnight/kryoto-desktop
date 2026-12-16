@@ -317,9 +317,11 @@ pub fn plan(input: &PlanInput) -> Result<LaunchPlan, String> {
             // A game's own start script: Wine could only fail on it.
             chain.push("sh".to_string());
         } else {
-            let tool = input
-                .compat_tool
-                .ok_or("This is a Windows game. Get Proton in Settings, Compatibility, or pick Wine or Proton under Properties, Compatibility.")?;
+            let tool = input.compat_tool.ok_or(if cfg!(target_os = "macos") {
+                "This is a Windows game. Get a Wine runtime in Settings > Running games, or pick CrossOver, Whisky, or Wine under Properties > Compatibility."
+            } else {
+                "This is a Windows game. Get Proton in Settings, Compatibility, or pick Wine or Proton under Properties, Compatibility."
+            })?;
             let kind = crate::compat::kind_of(tool);
             let through_umu = kind == "proton" && input.umu.is_some();
             if through_umu {
@@ -339,6 +341,43 @@ pub fn plan(input: &PlanInput) -> Result<LaunchPlan, String> {
                 set_default(&mut env, "GAMEID", "umu-default");
             } else if kind == "proton" {
                 return Err("Proton needs its game runtime. Get Proton in Settings > Compatibility to set it up, or pick Wine.".into());
+            } else if kind == "crossover" {
+                // CrossOver's `bin/wine` wrapper uses CX_BOTTLE + CX_BOTTLE_PATH;
+                // `WINEPREFIX` still tracks the same bottle folder for saves and logs.
+                let bottle = if let Some(b) = env.iter().find(|(k, _)| k == "CX_BOTTLE").map(|(_, v)| v.clone()) {
+                    if !env.iter().any(|(k, _)| k == "CX_BOTTLE_PATH") {
+                        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                            let default_root = home.join("Library/Application Support/CrossOver/Bottles");
+                            env.push(("CX_BOTTLE_PATH".into(), default_root.to_string_lossy().into_owned()));
+                            set_default(&mut env, "WINEPREFIX", &default_root.join(&b).to_string_lossy());
+                        }
+                    } else if let Some(root) = env.iter().find(|(k, _)| k == "CX_BOTTLE_PATH").map(|(_, v)| v.clone()) {
+                        set_default(&mut env, "WINEPREFIX", &Path::new(&root).join(&b).to_string_lossy());
+                    }
+                    Some(b)
+                } else if let Some(custom_prefix) = env.iter().find(|(k, _)| k == "WINEPREFIX").map(|(_, v)| PathBuf::from(v)) {
+                    let b = custom_prefix.file_name().and_then(|n| n.to_str()).map(str::to_string);
+                    if let (Some(parent), Some(name)) = (custom_prefix.parent(), b.as_deref()) {
+                        set_default(&mut env, "CX_BOTTLE_PATH", &parent.to_string_lossy());
+                        set_default(&mut env, "CX_BOTTLE", name);
+                    }
+                    b
+                } else {
+                    let b = wine_prefix.file_name().and_then(|n| n.to_str()).map(str::to_string);
+                    if let (Some(parent), Some(name)) = (wine_prefix.parent(), b.as_deref()) {
+                        set_default(&mut env, "CX_BOTTLE_PATH", &parent.to_string_lossy());
+                        set_default(&mut env, "CX_BOTTLE", name);
+                    }
+                    set_default(&mut env, "WINEPREFIX", &wine_prefix.to_string_lossy());
+                    b
+                };
+                if tool.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("wine")) {
+                    if let Some(name) = bottle {
+                        chain.push("--bottle".into());
+                        chain.push(name);
+                    }
+                    chain.push("--".into());
+                }
             } else {
                 set_default(&mut env, "WINEPREFIX", &wine_prefix.to_string_lossy());
             }
@@ -758,7 +797,32 @@ mod tests {
     fn linux_without_a_tool_says_what_to_do() {
         let mut i = input(None, "", false);
         i.compat_tool = None;
-        assert!(plan(&i).unwrap_err().contains("Wine or Proton"));
+        let err = plan(&i).unwrap_err();
+        #[cfg(target_os = "macos")]
+        assert!(err.contains("Wine runtime"), "{err}");
+        #[cfg(not(target_os = "macos"))]
+        assert!(err.contains("Wine or Proton"), "{err}");
+    }
+
+    #[test]
+    fn crossover_passes_bottle_flags_and_delimiter() {
+        let mut i = input(None, "-fullscreen", false);
+        i.compat_tool = Some(Path::new("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine"));
+        let p = plan(&i).unwrap();
+        assert_eq!(p.program, PathBuf::from("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine"));
+        assert_eq!(
+            p.lead_args,
+            vec![
+                "--bottle".to_string(),
+                "captain-hardcore".to_string(),
+                "--".to_string(),
+                "/games/Captain Hardcore/Captain Hardcore.exe".to_string(),
+            ]
+        );
+        let env: std::collections::HashMap<_, _> = p.env.iter().cloned().collect();
+        assert_eq!(env["CX_BOTTLE"], "captain-hardcore");
+        assert_eq!(env["CX_BOTTLE_PATH"], "/data/prefixes");
+        assert_eq!(env["WINEPREFIX"], "/data/prefixes/captain-hardcore");
     }
 
     #[test]

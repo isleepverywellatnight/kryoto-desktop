@@ -279,15 +279,21 @@ fn sdl_line(prefs: &PadPrefs) -> Option<String> {
     Some(parsed.remapped(&prefs.remap).to_line())
 }
 
-/// What Play adds to a game's environment on Linux (a setup or a remap saved):
+/// What Play adds to a game's environment on Linux or macOS (a setup or a
+/// remap saved):
 ///
 /// - `SDL_GAMECONTROLLERCONFIG`: the mappings, which SDL reads before its own
 ///   database.
+///
+/// On Linux only:
 /// - `SDL_JOYSTICK_HIDAPI=0`: SDL's HIDAPI drivers address PlayStation and
 ///   Switch pads by another GUID than evdev's, so the mapping would not reach
 ///   them; this keeps SDL on evdev, where it does.
 /// - `PROTON_PREFER_SDL=1`: likewise for Proton, which otherwise hands some
 ///   pads to Windows games raw (hidraw), around SDL.
+///
+/// On macOS, HIDAPI is SDL's native gamepad path, so neither Linux variable
+/// is set there.
 ///
 /// Windows games get the virtual controller instead ([`virt`]). Values in the
 /// game's own launch options win (`launch::set_default`). A game set to off, or
@@ -354,8 +360,10 @@ pub(crate) fn sdl_env(pads: &BTreeMap<String, PadPrefs>, profile: &crate::pad_ga
     let mut env: Vec<(String, String)> = Vec::new();
     if !lines.is_empty() {
         env.push(("SDL_GAMECONTROLLERCONFIG".into(), padmap::config_env(lines.iter().map(String::as_str))));
-        env.push(("SDL_JOYSTICK_HIDAPI".into(), "0".into()));
-        env.push(("PROTON_PREFER_SDL".into(), "1".into()));
+        if cfg!(target_os = "linux") {
+            env.push(("SDL_JOYSTICK_HIDAPI".into(), "0".into()));
+            env.push(("PROTON_PREFER_SDL".into(), "1".into()));
+        }
     }
     if !ignore.is_empty() {
         env.push(("SDL_GAMECONTROLLER_IGNORE_DEVICES".into(), ignore.join(",")));
@@ -1966,6 +1974,8 @@ mod tests {
         let env = sdl_env(&pads, &p);
         let config = value(&env, "SDL_GAMECONTROLLERCONFIG").unwrap();
         assert_eq!(config.lines().count(), 1);
+        assert_eq!(value(&env, "SDL_JOYSTICK_HIDAPI").as_deref(), cfg!(target_os = "linux").then_some("0"));
+        assert_eq!(value(&env, "PROTON_PREFER_SDL").as_deref(), cfg!(target_os = "linux").then_some("1"));
         let m = padmap::SdlMapping::parse(&config).unwrap();
         assert_eq!((m.get("a"), m.get("b")), (Some("b1"), Some("b0")));
 

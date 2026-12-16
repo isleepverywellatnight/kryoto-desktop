@@ -94,6 +94,15 @@ export type Settings = {
   linuxGamemode: boolean
   /** Linux: Proton-GE's FSR upscaling at lower fullscreen resolutions. */
   linuxFsr: boolean
+  /** macOS: use MSync synchronization (`WINEMSYNC` / `WINEESYNC`) in Wine/GPTK. */
+  macMsync?: boolean
+  /** macOS: show Apple's Metal Performance HUD (`MTL_HUD_ENABLED=1`). */
+  macMetalHud?: boolean
+  /** macOS: advertise AVX/AVX2 CPU features under Rosetta 2 (`ROSETTA_ADVERTISE_AVX=1`). */
+  macRosettaAvx?: boolean
+  macDxvk?: boolean
+  /** macOS: route WineD3D (DirectX 1-9 without DXVK) through Vulkan/MoltenVK. */
+  macWined3dVulkan?: boolean
   /**
    * Linux: the welcome screen's wall and the Store's animations hold still.
    * Null until the player picks: then on while drawing on the CPU (`stillBackgrounds`).

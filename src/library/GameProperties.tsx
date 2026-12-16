@@ -13,6 +13,8 @@ import {
   hasChoice,
   startEntry,
   waysToPlay,
+  isLinuxHost,
+  isMacHost,
   isWindowsHost,
   library,
   presetFor,
@@ -36,7 +38,7 @@ type Tab = 'general' | 'artwork' | 'compat' | 'controller' | 'files' | 'versions
 const TABS = [
   ['general', 'General'],
   ['artwork', 'Artwork'],
-  ...(isWindowsHost() ? [] : ([['compat', 'Compatibility']] as const)),
+  ...(!isWindowsHost() ? ([['compat', 'Compatibility']] as const) : []),
   ['files', 'Installed files'],
   // The emulator and the fixes: named for what is switched there, not hidden under Repair.
   ['repair', 'Emulator & fixes'],
@@ -348,7 +350,7 @@ export function GameProperties({
               </div>
               ) : null}
             </Section>
-            {!windows ? (
+            {isLinuxHost() ? (
               <Section title="MangoHud" hint="The frame rate and load overlay, for this game alone. It shows when MangoHud is installed.">
                 <Segmented
                   label="MangoHud in this game"
@@ -405,6 +407,30 @@ export function GameProperties({
               onChange={(v) => set('applyOverrides', v)}
               label={preset ? `Load the ${preset.label} files this release needs` : "Load the files this release's online layer needs"}
             />
+            {isMacHost() ? (
+              <div className="grid gap-4 pt-2">
+                {(
+                  [
+                    ['macDxvk', 'DXVK / D9VK (Metal)', 'Translate DirectX 9–11 via DXVK & D9VK for this game alone.'],
+                    ['macWined3dVulkan', 'WineD3D Vulkan', 'Route older DirectX through Vulkan / MoltenVK instead of OpenGL.'],
+                    ['macMetalHud', 'Metal performance HUD', 'Show Apple FPS and GPU telemetry in this game.'],
+                  ] as const
+                ).map(([key, title, hint]) => (
+                  <Section key={key} title={title} hint={hint}>
+                    <Segmented
+                      label={title}
+                      value={draft[key] == null ? 'settings' : draft[key] ? 'on' : 'off'}
+                      options={[
+                        { value: 'settings', label: 'Same as Settings' },
+                        { value: 'on', label: 'On' },
+                        { value: 'off', label: 'Off' },
+                      ]}
+                      onChange={(v) => set(key, v === 'settings' ? null : v === 'on')}
+                    />
+                  </Section>
+                ))}
+              </div>
+            ) : null}
           </>
         ) : null}
 

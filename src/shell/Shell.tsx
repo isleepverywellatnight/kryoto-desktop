@@ -1079,8 +1079,8 @@ export function Shell({ startPage, account, browser, inbox: inboxState }: { star
     ...(onBar ? [] : [{ label: t('game.menu.openImagesFolder'), icon: <Images />, onSelect: () => void call('game_images_folder', { id: g.id }).catch((e: unknown) => lib.setError(errorText(e))) }]),
     ...(!plainPath(g.installDir) ? [{ label: t('game.menu.renameFolder'), hint: t('game.menu.renameFolderHint'), icon: <PenLine />, disabled: lib.running.has(g.id), onSelect: () => plainFolder(g) }] : []),
     ...(onBar ? [] : [{ label: t('game.menu.createShortcut'), icon: <Monitor />, onSelect: () => makeShortcut(g) }]),
-    // Where Wine or Proton keeps this game's Windows: saves, settings, crash
-    // dumps. Linux only; Windows runs the game itself.
+    // Where Wine, GPTK, CrossOver or Proton keeps this game's Windows: saves,
+    // settings, crash dumps. Windows runs the game itself.
     ...(!isWindowsHost()
       ? [
           {

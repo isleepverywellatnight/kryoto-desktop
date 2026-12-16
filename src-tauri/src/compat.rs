@@ -1,14 +1,12 @@
-//! On Linux, the Wine and Proton builds already on this computer, so a game
-//! can be played without anyone typing a path.
+//! Compatibility runtimes (Proton on Linux; Game Porting Toolkit, CrossOver,
+//! Whisky and Wine on macOS) so Windows games run without manual setup.
 //!
-//! Looked for where Steam, Proton-GE and umu put them, newest Proton first:
-//! Proton runs these games best, umu-run is Proton outside Steam, and plain
-//! Wine is the last resort. Windows has none of this and gets an empty list.
+//! Looked for newest managed or system builds first. Windows has none of this
+//! and gets an empty list.
 //!
-//! Like Steam, the client can also get them itself: `compat_install` puts the
-//! newest Proton-GE and umu-launcher in the app's own `compat` folder, so a
-//! Linux player never has to install Wine or Proton by hand. Those come first,
-//! and a Proton then runs through umu, inside the Steam Linux Runtime.
+//! Like Steam on Linux, `compat_install` fetches a ready-to-use runtime into
+//! the app's own `compat` folder (Proton-GE + umu on Linux, Game Porting
+//! Toolkit or Wine Staging on macOS).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -24,7 +22,7 @@ pub struct CompatTool {
     /// What to call it: the folder name for a Proton, else the program.
     pub name: String,
     pub path: String,
-    /// `proton`, `umu` or `wine`.
+    /// `proton`, `umu`, `gptk`, `crossover` or `wine`.
     pub kind: String,
     /// Put there by Kryoto Desktop, so Settings > Compatibility can remove it.
     #[serde(default)]
@@ -65,9 +63,19 @@ pub fn managed_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 
 #[cfg(unix)]
 pub fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
     let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
-    std::env::split_paths(&path).filter(|d| !appdir.as_ref().is_some_and(|root| d.starts_with(root))).map(|d| d.join(program)).find(|p| p.is_file())
+    let from_env = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
+    #[cfg(target_os = "macos")]
+    let extra = [PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    #[cfg(not(target_os = "macos"))]
+    let extra: [PathBuf; 0] = [];
+    from_env
+        .chain(extra)
+        .filter(|d| !appdir.as_ref().is_some_and(|root| d.starts_with(root)))
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
 }
 
 #[cfg(not(unix))]
@@ -92,9 +100,9 @@ pub fn sibling_compat_dirs(managed: &Path) -> Vec<(PathBuf, &'static str)> {
 }
 
 /// umu-run: the client's own, else another Kryoto Desktop copy's, else one on
-/// PATH. Never on Windows.
+/// PATH. Linux only.
 pub fn umu_run(managed: Option<&Path>) -> Option<PathBuf> {
-    if cfg!(windows) {
+    if cfg!(windows) || cfg!(target_os = "macos") {
         return None;
     }
     let umu = |dir: &Path| Some(dir.join("umu").join("umu-run")).filter(|p| p.is_file());
@@ -104,8 +112,20 @@ pub fn umu_run(managed: Option<&Path>) -> Option<PathBuf> {
         .or_else(|| on_path("umu-run"))
 }
 
+/// Whether Rosetta 2 is available on Apple Silicon so x86_64 Wine/GPTK
+/// builds can execute. Always true on Intel Macs and other platforms.
+pub fn has_rosetta() -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Path::new("/Library/Apple/usr/libexec/oah/libRosettaRuntime").exists()
+            || std::process::Command::new("/usr/bin/arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    true
+}
+
 /// Every `<dir>/*/proton` under the folders Steam and Proton-GE use.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
 fn protons_in(dirs: &[PathBuf]) -> Vec<CompatTool> {
     let mut out = Vec::new();
     // `~/.steam/steam`, `~/.steam/root` and `~/.local/share/Steam` are usually
@@ -164,7 +184,7 @@ fn natural_key(s: &str) -> Vec<(u8, u64, String)> {
 /// Every folder a Proton can sit in, as Steam and the other launchers keep
 /// them (KB-0439: a Proton in a second Steam library, a Flatpak extension, or
 /// one Lutris or Heroic fetched was not found, and the setup offered Get Proton).
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
 fn proton_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for steam in steam_roots(home) {
@@ -233,7 +253,7 @@ fn flatpak_tool_name(script: &Path) -> Option<String> {
 
 /// Wine builds: on PATH, the usual system folders, and the runners Lutris,
 /// Heroic and Bottles download (`<runner>/bin/wine`).
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
 fn wines(home: &Path) -> Vec<CompatTool> {
     let mut out = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -330,16 +350,23 @@ pub fn steam_client_for(env: &mut Vec<(String, String)>, home: &Path) -> Option<
 }
 
 pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
-    vec![
-        home.join(".steam/steam"),
-        home.join(".steam/root"),
-        // Debian and Ubuntu's steam package; ~/.steam/steam usually links here.
-        home.join(".steam/debian-installation"),
-        home.join(".local/share/Steam"),
-        home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
-        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-        home.join("snap/steam/common/.local/share/Steam"),
-    ]
+    #[cfg(target_os = "macos")]
+    {
+        vec![home.join("Library/Application Support/Steam")]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![
+            home.join(".steam/steam"),
+            home.join(".steam/root"),
+            // Debian and Ubuntu's steam package; ~/.steam/steam usually links here.
+            home.join(".steam/debian-installation"),
+            home.join(".local/share/Steam"),
+            home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            home.join("snap/steam/common/.local/share/Steam"),
+        ]
+    }
 }
 
 /// Old clients picked the first archive, which can be ARM on an Intel PC.
@@ -385,6 +412,15 @@ fn elf_matches_arch(file: &Path, arch: &str) -> Option<bool> {
 pub fn resolve_tool(saved: Option<&str>, tools: &[CompatTool]) -> Result<Option<PathBuf>, String> {
     if let Some(saved) = saved {
         let path = PathBuf::from(saved);
+        #[cfg(target_os = "macos")]
+        let resolved = if path.components().count() == 1 {
+            on_path(saved)
+        } else if path.is_dir() {
+            mac_wine_in(&path)
+        } else {
+            path.is_file().then_some(path.clone())
+        };
+        #[cfg(not(target_os = "macos"))]
         let resolved = if path.components().count() == 1 { on_path(saved) } else { path.is_file().then_some(path.clone()) };
         if let Some(tool) = resolved {
             if kind_of(&tool) != "proton" || proton_matches_arch(&tool, std::env::consts::ARCH) {
@@ -395,37 +431,392 @@ pub fn resolve_tool(saved: Option<&str>, tools: &[CompatTool]) -> Result<Option<
         if let Some(tool) = tools.first() {
             return Ok(Some(PathBuf::from(&tool.path)));
         }
+        #[cfg(target_os = "macos")]
+        return Err("The compatibility tool saved for this game is missing. Get a Wine runtime in Settings > Running games, or pick CrossOver, Whisky, or Wine.".into());
+        #[cfg(not(target_os = "macos"))]
         return Err(format!("The compatibility tool {saved} is missing or does not match this computer ({}). Get Proton in Settings > Compatibility, or pick an installed Wine tool.", std::env::consts::ARCH));
     }
     Ok(tools.first().map(|t| PathBuf::from(&t.path)))
 }
 
-#[cfg(unix)]
-pub fn detect_in(managed: Option<&Path>) -> Vec<CompatTool> {
-    let mut out = Vec::new();
-    if let Some(m) = managed {
-        out.extend(protons_in(&[m.to_path_buf()]).into_iter().map(|t| CompatTool { managed: true, from: "Kryoto".into(), ..t }));
-        // What the other Kryoto Desktop copy here downloaded (the release beside
-        // the Preview): usable, but only that copy removes it.
-        for (dir, name) in sibling_compat_dirs(m) {
-            out.extend(protons_in(&[dir]).into_iter().map(|t| CompatTool { from: name.into(), ..t }));
+#[cfg(target_os = "macos")]
+fn first_wine_in_bin(bin: &Path) -> Option<PathBuf> {
+    ["wine64", "wine"].into_iter().map(|n| bin.join(n)).find(|p| p.is_file())
+}
+
+#[cfg(target_os = "macos")]
+fn mac_wine_in(dir: &Path) -> Option<PathBuf> {
+    // Check CrossOver first (`bin/wine` wrapper before `wineloader`).
+    for rel in [
+        "Contents/SharedSupport/CrossOver/bin/wine",
+        "Contents/SharedSupport/CrossOver/bin/wineloader",
+        "Contents/Resources/wine/bin",
+        "Contents/SharedSupport/wine/bin",
+        "Wine/bin",
+        "bin",
+    ] {
+        let candidate = dir.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if let Some(bin) = first_wine_in_bin(&candidate) {
+            return Some(bin);
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(home) = &home {
-        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-        for t in protons_in(&proton_dirs(home)) {
-            if !out.iter().any(|o| o.path == t.path || real(&o.path) == real(&t.path)) {
-                out.push(t);
+    if let Ok(read) = std::fs::read_dir(dir) {
+        for entry in read.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) {
+                if let Some(bin) = mac_wine_in(&p) {
+                    return Some(bin);
+                }
             }
         }
     }
-    if let Some(p) = umu_run(managed) {
-        let own = managed.is_some_and(|m| p.starts_with(m));
-        out.push(CompatTool::new("umu-run".into(), &p, "umu", own));
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn app_bundle_label(bundle: &Path, fallback: &str) -> String {
+    let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(bundle.join("Contents/Info.plist")) else {
+        return fallback.to_string();
+    };
+    let name = dict.get("CFBundleName").and_then(|v| v.as_string()).filter(|s| !s.trim().is_empty()).unwrap_or(fallback);
+    let ver = dict.get("CFBundleShortVersionString").and_then(|v| v.as_string()).map(str::trim).filter(|s| !s.is_empty());
+    match ver {
+        Some(v) => format!("{name} {v}"),
+        None => name.to_string(),
     }
-    out.extend(wines(home.as_deref().unwrap_or(Path::new("/nonexistent"))));
+}
+
+#[cfg(target_os = "macos")]
+fn push_unique_mac(out: &mut Vec<CompatTool>, seen: &mut Vec<PathBuf>, name: String, path: PathBuf, managed: bool) {
+    let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if seen.contains(&real) {
+        return;
+    }
+    seen.push(real);
+    let kind = kind_of(&path);
+    out.push(CompatTool::new(name, &path, kind, managed));
+}
+
+#[cfg(target_os = "macos")]
+fn whisky_label(libs_dir: &Path) -> String {
+    let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(libs_dir.join("WhiskyWineVersion.plist")) else {
+        return "Whisky Wine".into();
+    };
+    if let Some(plist::Value::Dictionary(v)) = dict.get("version") {
+        let num = |k: &str| v.get(k).and_then(|n| n.as_unsigned_integer());
+        if let (Some(maj), Some(min), Some(pat)) = (num("major"), num("minor"), num("patch")) {
+            return format!("Whisky Wine {maj}.{min}.{pat}");
+        }
+    }
+    "Whisky Wine".into()
+}
+
+/// True when a macOS Wine/GPTK bundle actually ships Apple's `D3DMetal.framework`.
+/// Open-source `Gcenx/game-porting-toolkit` omits it for licensing reasons and
+/// falls back to WineD3D OpenGL unless DXVK-macOS or D3DMetal is present.
+pub fn has_d3dmetal(tool_or_root: &Path) -> bool {
+    let mut cur = Some(tool_or_root);
+    for _ in 0..7 {
+        let Some(dir) = cur else { break };
+        for rel in [
+            "D3DMetal.framework",
+            "lib/external/D3DMetal.framework",
+            "Contents/Resources/wine/lib/external/D3DMetal.framework",
+            "Contents/Frameworks/D3DMetal.framework",
+        ] {
+            if dir.join(rel).is_dir() {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+/// True when a macOS Wine/GPTK bundle includes DXMT integration (`dxmt_extescape`
+/// marker or `winemetal.so`) so DXMT shader caches can be kept per prefix.
+pub fn has_dxmt_support(tool_or_root: &Path) -> bool {
+    let mut cur = Some(tool_or_root);
+    for _ in 0..7 {
+        let Some(dir) = cur else { break };
+        for rel in [
+            "dxmt_extescape",
+            "lib/wine/x86_64-unix/winemetal.so",
+            "Contents/Resources/wine/lib/wine/x86_64-unix/winemetal.so",
+            "Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemetal.so",
+        ] {
+            if dir.join(rel).exists() {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+/// True when `tool` points into a Kryoto-managed `game-porting-toolkit-*`
+/// folder that lacks `D3DMetal.framework` (installed by earlier 0.4.2 builds
+/// and superseded by Wine Staging + DXVK-macOS).
+pub fn is_obsolete_managed_gptk(tool: &Path, managed: Option<&Path>) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let Some(m) = managed else { return false };
+    if !tool.starts_with(m) {
+        return false;
+    }
+    tool.to_string_lossy().to_ascii_lowercase().contains("game-porting-toolkit") && !has_d3dmetal(tool)
+}
+
+fn has_payload(dir: &Path, rels: &[&str]) -> bool {
+    rels.iter().all(|rel| dir.join(rel).is_file())
+}
+
+fn payload_in(dir: &Path, rels: &[&str]) -> Option<PathBuf> {
+    if has_payload(dir, rels) {
+        return Some(dir.to_path_buf());
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && has_payload(p, rels))
+}
+
+fn dxvk_payload_in(dir: &Path) -> Option<PathBuf> {
+    payload_in(dir, &["x64/d3d11.dll", "x64/d3d10core.dll", "x32/d3d11.dll", "x32/d3d10core.dll"])
+}
+
+fn d9vk_payload_in(dir: &Path) -> Option<PathBuf> {
+    payload_in(dir, &["x64/d3d9.dll", "x32/d3d9.dll"])
+}
+
+fn latest_asset_dir_in(managed: Option<&Path>, subdir: &str, locate: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    let root = managed?.join(subdir);
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .collect();
+    entries.sort_by_key(|p| std::cmp::Reverse(natural_key(&p.file_name().unwrap_or_default().to_string_lossy())));
+    entries.into_iter().find_map(|d| locate(&d))
+}
+
+/// Newest unpacked DXVK-macOS folder inside `managed/dxvk-macos/`.
+pub fn dxvk_dir_in(managed: Option<&Path>) -> Option<PathBuf> {
+    latest_asset_dir_in(managed, "dxvk-macos", dxvk_payload_in)
+}
+
+pub fn dxvk_macos_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    dxvk_dir_in(managed_dir(app).as_deref())
+}
+
+/// Newest unpacked D9VK folder inside `managed/d9vk-macos/`.
+pub fn d9vk_dir_in(managed: Option<&Path>) -> Option<PathBuf> {
+    latest_asset_dir_in(managed, "d9vk-macos", d9vk_payload_in)
+}
+
+pub fn d9vk_macos_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    d9vk_dir_in(managed_dir(app).as_deref())
+}
+
+fn sync_dll_layer(windows: &Path, layer_dir: &Path, dlls: &[&str]) -> Result<usize, String> {
+    let mut copied = 0;
+    for (src_arch, win_arch) in [("x64", "system32"), ("x32", "syswow64")] {
+        let dest_dir = windows.join(win_arch);
+        std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Could not prepare {}: {e}", dest_dir.display()))?;
+        for dll in dlls {
+            let src = layer_dir.join(src_arch).join(dll);
+            if !src.is_file() {
+                continue;
+            }
+            let dst = dest_dir.join(dll);
+            let src_len = std::fs::metadata(&src).map_err(|e| format!("Missing {dll}: {e}"))?.len();
+            if std::fs::metadata(&dst).is_ok_and(|m| m.len() == src_len) {
+                continue;
+            }
+            if dst.exists() {
+                #[cfg(unix)]
+                if let Ok(meta) = std::fs::metadata(&dst) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        perms.set_mode(perms.mode() | 0o200);
+                        let _ = std::fs::set_permissions(&dst, perms);
+                    }
+                }
+            }
+            std::fs::copy(&src, &dst).map_err(|e| format!("Could not install {dll} into prefix: {e}"))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+/// Copy `d3d10core.dll`/`d3d11.dll` (`dxvk_dir`) and `d3d9.dll` (`d9vk_dir`)
+/// (`x64` -> `system32`, `x32` -> `syswow64`) into `prefix` whenever absent or
+/// differing in size, routing DX9/DX10/DX11 over Vulkan -> MoltenVK -> Metal.
+pub fn sync_dxvk_to_prefix(prefix: &Path, dxvk_dir: Option<&Path>, d9vk_dir: Option<&Path>) -> Result<usize, String> {
+    let windows = prefix.join("drive_c/windows");
+    let mut copied = 0;
+    if let Some(dir) = dxvk_dir {
+        copied += sync_dll_layer(&windows, dir, &["d3d10core.dll", "d3d11.dll"])?;
+    }
+    if let Some(dir) = d9vk_dir {
+        copied += sync_dll_layer(&windows, dir, &["d3d9.dll"])?;
+    }
+    Ok(copied)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_mac_in(managed: Option<&Path>, home: Option<&Path>, app_dirs: &[PathBuf], brew_prefixes: &[&str]) -> Vec<CompatTool> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+
+    if let Some(m) = managed {
+        if let Ok(read) = std::fs::read_dir(m) {
+            let mut entries: Vec<PathBuf> = read
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name().is_some_and(|n| {
+                            let s = n.to_string_lossy();
+                            !s.starts_with('.') && s != "dxvk-macos"
+                        })
+                })
+                .collect();
+            // Rank modern Wine builds above bare GPTK bundles lacking D3DMetal.framework.
+            entries.sort_by_key(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let bare_gptk = is_obsolete_managed_gptk(p, Some(m));
+                (bare_gptk, std::cmp::Reverse(natural_key(&name)))
+            });
+            for dir in entries {
+                if let Some(bin) = mac_wine_in(&dir) {
+                    let label = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    push_unique_mac(&mut out, &mut seen, label, bin, true);
+                }
+            }
+        }
+    }
+
+    for dir in app_dirs {
+        for name in ["CrossOver.app", "CrossOver Preview.app"] {
+            let app = dir.join(name);
+            if let Some(bin) = mac_wine_in(&app) {
+                let fallback = name.trim_end_matches(".app");
+                push_unique_mac(&mut out, &mut seen, app_bundle_label(&app, fallback), bin, false);
+            }
+        }
+    }
+
+    if let Some(h) = home {
+        let libs = h.join("Library/Application Support/com.isaacmarovitz.Whisky/Libraries");
+        if let Some(bin) = mac_wine_in(&libs) {
+            push_unique_mac(&mut out, &mut seen, whisky_label(&libs), bin, false);
+        }
+    }
+
+    for dir in app_dirs {
+        for name in ["Game Porting Toolkit.app", "Wine Crossover.app", "Wine Staging.app", "Wine Devel.app", "Wine Stable.app"] {
+            let app = dir.join(name);
+            if let Some(bin) = mac_wine_in(&app) {
+                let fallback = name.trim_end_matches(".app");
+                push_unique_mac(&mut out, &mut seen, app_bundle_label(&app, fallback), bin, false);
+            }
+        }
+    }
+
+    if let Some(h) = home {
+        for runner_root in [
+            h.join("Library/Application Support/heroic/tools/game-porting-toolkit"),
+            h.join("Library/Application Support/heroic/tools/wine"),
+            h.join("Library/Application Support/Mythic/Engine"),
+        ] {
+            let Ok(read) = std::fs::read_dir(&runner_root) else { continue };
+            let mut dirs: Vec<PathBuf> = read
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+                .collect();
+            dirs.sort_by_key(|p| std::cmp::Reverse(natural_key(&p.file_name().unwrap_or_default().to_string_lossy())));
+            for d in dirs {
+                if let Some(bin) = mac_wine_in(&d) {
+                    let label = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    push_unique_mac(&mut out, &mut seen, label, bin, false);
+                }
+            }
+        }
+    }
+
+    for prefix in brew_prefixes {
+        if let Some(bin) = first_wine_in_bin(Path::new(prefix)) {
+            push_unique_mac(&mut out, &mut seen, "Game Porting Toolkit (Homebrew)".into(), bin, false);
+        }
+    }
+
+    for program in ["wine64", "wine"] {
+        if let Some(p) = on_path(program) {
+            push_unique_mac(&mut out, &mut seen, program.into(), p, false);
+            break;
+        }
+    }
     out
+}
+
+#[cfg(target_os = "macos")]
+fn detect_mac(managed: Option<&Path>) -> Vec<CompatTool> {
+    let mut app_dirs = vec![PathBuf::from("/Applications")];
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(h) = &home {
+        app_dirs.push(h.join("Applications"));
+    }
+    detect_mac_in(
+        managed,
+        home.as_deref(),
+        &app_dirs,
+        &["/opt/homebrew/opt/game-porting-toolkit/bin", "/usr/local/opt/game-porting-toolkit/bin"],
+    )
+}
+
+#[cfg(unix)]
+pub fn detect_in(managed: Option<&Path>) -> Vec<CompatTool> {
+    #[cfg(target_os = "macos")]
+    {
+        detect_mac(managed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut out = Vec::new();
+        if let Some(m) = managed {
+            out.extend(protons_in(&[m.to_path_buf()]).into_iter().map(|t| CompatTool { managed: true, from: "Kryoto".into(), ..t }));
+            // What the other Kryoto Desktop copy here downloaded (the release beside
+            // the Preview): usable, but only that copy removes it.
+            for (dir, name) in sibling_compat_dirs(m) {
+                out.extend(protons_in(&[dir]).into_iter().map(|t| CompatTool { from: name.into(), ..t }));
+            }
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(home) = &home {
+            let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+            for t in protons_in(&proton_dirs(home)) {
+                if !out.iter().any(|o| o.path == t.path || real(&o.path) == real(&t.path)) {
+                    out.push(t);
+                }
+            }
+        }
+        if let Some(p) = umu_run(managed) {
+            let own = managed.is_some_and(|m| p.starts_with(m));
+            out.push(CompatTool::new("umu-run".into(), &p, "umu", own));
+        }
+        out.extend(wines(home.as_deref().unwrap_or(Path::new("/nonexistent"))));
+        out
+    }
 }
 
 #[cfg(not(unix))]
@@ -438,11 +829,20 @@ pub fn detect<R: Runtime>(app: &AppHandle<R>) -> Vec<CompatTool> {
     detect_in(managed_dir(app).as_deref())
 }
 
-/// What a tool is, from its path: Proton's `proton` script, `umu-run`, or Wine.
+/// What a tool is, from its path: Proton, umu-run, CrossOver, GPTK/Whisky, or Wine.
 pub fn kind_of(tool: &Path) -> &'static str {
+    let lower = tool.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     match tool.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
         Some(n) if n == "proton" => "proton",
         Some(n) if n == "umu-run" => "umu",
+        _ if lower.contains("crossover.app/contents/sharedsupport/crossover/") || lower.contains("crossover preview.app/contents/sharedsupport/crossover/") => "crossover",
+        _ if lower.contains("game porting toolkit")
+            || lower.contains("game-porting-toolkit")
+            || lower.contains("com.isaacmarovitz.whisky")
+            || lower.contains("whiskywine") =>
+        {
+            "gptk"
+        }
         _ => "wine",
     }
 }
@@ -461,6 +861,9 @@ pub struct CompatStatus {
     umu: Option<String>,
     mangohud: bool,
     gamemode: bool,
+    rosetta: bool,
+    dxvk: bool,
+    d9vk: bool,
 }
 
 #[tauri::command(async)]
@@ -471,6 +874,9 @@ pub fn compat_status(app: AppHandle) -> CompatStatus {
         umu: umu_run(managed.as_deref()).map(|p| p.to_string_lossy().into_owned()),
         mangohud: on_path("mangohud").is_some(),
         gamemode: on_path("gamemoderun").is_some(),
+        rosetta: has_rosetta(),
+        dxvk: !cfg!(target_os = "macos") || dxvk_dir_in(managed.as_deref()).is_some(),
+        d9vk: !cfg!(target_os = "macos") || d9vk_dir_in(managed.as_deref()).is_some(),
     }
 }
 
@@ -486,6 +892,7 @@ struct Asset {
     browser_download_url: String,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn proton_asset<'a>(release: &'a Release, arch: &str) -> Result<&'a Asset, String> {
     let explicit = match arch {
         "x86_64" | "aarch64" => format!("{}-{arch}.tar.gz", release.tag_name),
@@ -593,6 +1000,32 @@ async fn from_api(client: &reqwest::Client, repo: &str) -> Result<Release, ApiEr
             Ok(r) if r.status().is_success() => {
                 return r.json().await.map_err(|e| ApiError { limited: false, message: format!("GitHub answered oddly: {e}") });
             }
+            Ok(r) if r.status().as_u16() == 404 => {
+                // Pre-release-only repos (e.g. Sikarugir-App/d9vk) 404 on `/releases/latest`.
+                let list = client
+                    .get(format!("https://api.github.com/repos/{repo}/releases?per_page=1"))
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await;
+                match list {
+                    Ok(r2) if r2.status().is_success() => {
+                        let releases: Vec<Release> = r2
+                            .json()
+                            .await
+                            .map_err(|e| ApiError { limited: false, message: format!("GitHub answered oddly: {e}") })?;
+                        if let Some(first) = releases.into_iter().next() {
+                            return Ok(first);
+                        }
+                        last = ApiError { limited: false, message: "no releases found".into() };
+                    }
+                    Ok(r2) => {
+                        let status = r2.status();
+                        last = ApiError { limited: status.as_u16() == 403 || status.as_u16() == 429, message: format!("HTTP {status}") };
+                    }
+                    Err(e) => last = ApiError { limited: false, message: e.to_string() },
+                }
+                break;
+            }
             Ok(r) => {
                 let status = r.status();
                 let limited = status.as_u16() == 403 || status.as_u16() == 429;
@@ -613,6 +1046,21 @@ fn tag_from_latest_url(repo: &str, url: &str) -> Option<String> {
     let prefix = format!("https://github.com/{repo}/releases/tag/");
     let tag = url.strip_prefix(&prefix)?.split(['?', '#']).next()?;
     (!tag.is_empty() && !tag.contains('/')).then(|| tag.to_string())
+}
+
+/// First `<repo>/releases/tag/<tag>` link on an HTML `/releases` listing
+/// (fallback when `/releases/latest` redirects to `/releases` on pre-releases).
+fn first_tag_from_releases_page(repo: &str, html: &str) -> Option<String> {
+    let prefix = format!("/{repo}/releases/tag/");
+    for part in html.split("href=\"").skip(1) {
+        let Some(href) = part.split('"').next() else { continue };
+        let Some(rest) = href.strip_prefix(&prefix) else { continue };
+        let tag = rest.split(['?', '#']).next().unwrap_or("");
+        if !tag.is_empty() && !tag.contains('/') {
+            return Some(tag.to_string());
+        }
+    }
+    None
 }
 
 /// The downloads a release page lists, as `/<repo>/releases/download/<tag>/<file>` links.
@@ -638,7 +1086,14 @@ async fn from_release_page(client: &reqwest::Client, repo: &str) -> Result<Relea
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| e.to_string())?;
-    let tag = tag_from_latest_url(repo, res.url().as_str()).ok_or_else(|| format!("no release tag at {}", res.url()))?;
+    let final_url = res.url().as_str().to_string();
+    let tag = match tag_from_latest_url(repo, &final_url) {
+        Some(t) => t,
+        None => {
+            let listing = res.text().await.map_err(|e| e.to_string())?;
+            first_tag_from_releases_page(repo, &listing).ok_or_else(|| format!("no release tag at {final_url}"))?
+        }
+    };
     let html = client
         .get(format!("https://github.com/{repo}/releases/expanded_assets/{tag}"))
         .send()
@@ -699,6 +1154,7 @@ async fn untar(archive: &Path, into: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn sha512_of(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha512};
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -707,13 +1163,152 @@ fn sha512_of(path: &Path) -> Result<String, String> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Get the newest Proton-GE and umu-launcher into the app's `compat` folder,
-/// the way Steam gets Proton for you. Returns the Proton, ready to pick.
+#[cfg(target_os = "macos")]
+struct MacAssetSpec<'a> {
+    repo: &'a str,
+    label: &'a str,
+    unwrap_nested: bool,
+}
+
+#[cfg(target_os = "macos")]
+async fn install_mac_asset(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    parent: &Path,
+    spec: MacAssetSpec<'_>,
+    pick: impl FnOnce(&Release) -> Option<&Asset>,
+    locate: impl Fn(&Path) -> Option<PathBuf>,
+) -> Result<(String, PathBuf), String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    progress(app, &format!("Looking for the newest {}", spec.label), None);
+    let rel = latest(client, spec.repo, parent).await?;
+    let asset = pick(&rel).ok_or_else(|| format!("{} {} has no macOS archive.", spec.label, rel.tag_name))?;
+
+    let folder = asset.name.trim_end_matches(".tar.xz").trim_end_matches(".tar.gz");
+    let target = parent.join(folder);
+    if let Some(found) = target.is_dir().then(|| locate(&target)).flatten() {
+        return Ok((folder.to_string(), found));
+    }
+
+    let archive = parent.join(format!(".{}", asset.name));
+    fetch(app, client, &asset.browser_download_url, &archive, &format!("Downloading {folder}")).await?;
+    let staging = parent.join(format!(".staging-{folder}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    if let Err(e) = std::fs::create_dir_all(&staging) {
+        let _ = std::fs::remove_file(&archive);
+        return Err(e.to_string());
+    }
+    progress(app, &format!("Unpacking {folder}"), None);
+    let unpacked = untar(&archive, &staging).await;
+    let _ = std::fs::remove_file(&archive);
+    if let Err(e) = unpacked {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let _ = std::process::Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(&staging).output();
+    let Some(valid_root) = locate(&staging) else {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("{folder} unpacked without expected runtime files."));
+    };
+    let move_from = if spec.unwrap_nested { valid_root } else { staging.clone() };
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    std::fs::rename(&move_from, &target).map_err(|e| format!("Could not finish installing {folder}: {e}"))?;
+    let _ = std::fs::remove_dir_all(&staging);
+    let final_path = locate(&target).ok_or_else(|| format!("{folder} unpacked without expected runtime files."))?;
+    crate::logging::info("compat", &format!("installed {folder}"));
+    Ok((folder.to_string(), final_path))
+}
+
+#[cfg(target_os = "macos")]
+async fn compat_install_macos(app: &AppHandle) -> Result<CompatTool, String> {
+    let _install = INSTALL.lock().await;
+    let dir = managed_dir(app).ok_or("No app data folder.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let client = crate::net::builder()
+        .user_agent(concat!("KryotoDesktop/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(900))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // Wine Staging (11.x+) supplies modern Win32/User32 APIs (such as
+    // IsMouseInPointerEnabled) and MoltenVK; paired with DXVK-macOS it
+    // translates D3D10/D3D11 to Metal without WineD3D OpenGL failures.
+    let (wine_folder, wine) = install_mac_asset(
+        app,
+        &client,
+        &dir,
+        MacAssetSpec { repo: "Gcenx/macOS_Wine_builds", label: "Wine Staging", unwrap_nested: false },
+        |rel| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.starts_with("wine-staging-") && (a.name.ends_with(".tar.xz") || a.name.ends_with(".tar.gz")))
+                .or_else(|| rel.assets.iter().find(|a| a.name.starts_with("wine-devel-") && (a.name.ends_with(".tar.xz") || a.name.ends_with(".tar.gz"))))
+        },
+        mac_wine_in,
+    )
+    .await?;
+
+    let dxvk_root = dir.join("dxvk-macos");
+    install_mac_asset(
+        app,
+        &client,
+        &dxvk_root,
+        MacAssetSpec { repo: "Gcenx/DXVK-macOS", label: "DXVK-macOS", unwrap_nested: true },
+        |rel| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.ends_with("repack.tar.gz") && !a.name.contains("-builtin") && !a.name.contains("CrossOver"))
+                .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".tar.gz") && !a.name.contains("-builtin") && !a.name.contains("CrossOver")))
+        },
+        dxvk_payload_in,
+    )
+    .await?;
+
+    // Fetch D9VK (DirectX 9 over Vulkan/MoltenVK) alongside DXVK-macOS; keep it
+    // best-effort so offline or rate-limited installs still launch DX10/11 games.
+    let d9vk_root = dir.join("d9vk-macos");
+    if let Err(e) = install_mac_asset(
+        app,
+        &client,
+        &d9vk_root,
+        MacAssetSpec { repo: "Sikarugir-App/d9vk", label: "D9VK", unwrap_nested: true },
+        |rel| rel.assets.iter().find(|a| a.name.ends_with(".tar.gz") && !a.name.contains("-builtin")),
+        d9vk_payload_in,
+    )
+    .await
+    {
+        crate::logging::warn("compat", &format!("optional D9VK install skipped: {e}"));
+    }
+
+    // Retire obsolete bare GPTK bundles left by earlier 0.4.2 builds when they
+    // lack D3DMetal.framework so detection uses the new Wine Staging runtime.
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        for entry in read.flatten().map(|e| e.path()) {
+            if entry.is_dir() && is_obsolete_managed_gptk(&entry, Some(&dir)) {
+                let _ = std::fs::remove_dir_all(&entry);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(release_cache(&dir, "Gcenx/game-porting-toolkit"));
+
+    progress(app, "Ready", Some(1.0));
+    Ok(CompatTool::new(wine_folder, &wine, kind_of(&wine), true))
+}
+
+/// Get the newest runtime into the app's `compat` folder (Proton-GE + umu on
+/// Linux; Game Porting Toolkit or Wine Staging on macOS).
 #[tauri::command]
 pub async fn compat_install(app: AppHandle) -> Result<CompatTool, String> {
     if cfg!(windows) {
         return Err("Windows runs these games itself.".into());
     }
+    #[cfg(target_os = "macos")]
+    return compat_install_macos(&app).await;
+    #[cfg(not(target_os = "macos"))]
+    {
     let _install = INSTALL.lock().await;
     let dir = managed_dir(&app).ok_or("No app data folder.")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -779,6 +1374,7 @@ pub async fn compat_install(app: AppHandle) -> Result<CompatTool, String> {
 
     progress(&app, "Ready", Some(1.0));
     Ok(CompatTool::new(folder.to_string(), &proton, "proton", true))
+    }
 }
 
 pub async fn ensure_runtime(app: &AppHandle) -> Result<PathBuf, String> {
@@ -824,8 +1420,10 @@ pub async fn compat_remove(app: AppHandle, path: String) -> Result<(), String> {
     let dir = managed_dir(&app).ok_or("No app data folder.")?;
     let root = std::fs::canonicalize(&dir).map_err(|_| "Nothing to remove.".to_string())?;
     let tool = std::fs::canonicalize(&path).map_err(|_| "That tool is already gone.".to_string())?;
-    let folder = tool.parent().ok_or("Not one of Kryoto's tools.")?.to_path_buf();
-    if folder.parent() != Some(root.as_path()) {
+    let rel = tool.strip_prefix(&root).map_err(|_| "Only tools Kryoto downloaded can be removed here.".to_string())?;
+    let top = rel.components().next().ok_or("Not one of Kryoto's tools.")?;
+    let folder = root.join(top.as_os_str());
+    if !folder.is_dir() || folder == root {
         return Err("Only tools Kryoto downloaded can be removed here.".into());
     }
     crate::logging::info("compat", &format!("removing {}", folder.display()));
@@ -904,6 +1502,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn discovery_checks_both_flatpak_steam_layouts() {
         let home = std::env::temp_dir().join(format!("kryoto-steam-roots-{}", std::process::id()));
@@ -916,7 +1515,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn a_steam_folder_reached_through_its_links_lists_each_proton_once() {
         // KB-0315: ~/.steam/steam and ~/.steam/root link to ~/.local/share/Steam.
@@ -936,6 +1535,7 @@ mod tests {
     }
 
     /// KB-0439: the setup said there was no Proton or Wine although there was.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn protons_and_wines_are_found_wherever_steam_and_the_other_launchers_keep_them() {
         let home = std::env::temp_dir().join(format!("kryoto-compat-everywhere-{}", std::process::id()));
@@ -1010,7 +1610,7 @@ mod tests {
         // A dev build sees both.
         assert_eq!(sibling_compat_dirs(&data.join("to.kryo.desktop.dev/compat")).len(), 2);
 
-        if cfg!(unix) {
+        if cfg!(all(unix, not(target_os = "macos"))) {
             let tools = detect_in(Some(&preview));
             let proton = tools.iter().find(|t| t.name == "GE-Proton10-4").expect("the release's Proton is listed in the Preview");
             assert_eq!((proton.from.as_str(), proton.managed, proton.kind.as_str()), ("Kryoto Desktop", false, "proton"));
@@ -1030,7 +1630,11 @@ mod tests {
     fn invalid_saved_tool_recovers_to_a_detected_tool_or_explains_the_failure() {
         let tools = vec![CompatTool::new("working".into(), Path::new("/working/proton"), "proton", true)];
         assert_eq!(resolve_tool(Some("/missing/proton"), &tools).unwrap(), Some(PathBuf::from("/working/proton")));
-        assert!(resolve_tool(Some("/missing/proton"), &[]).unwrap_err().contains("Get Proton"));
+        let err = resolve_tool(Some("/missing/proton"), &[]).unwrap_err();
+        #[cfg(target_os = "macos")]
+        assert!(err.contains("Wine runtime"), "{err}");
+        #[cfg(not(target_os = "macos"))]
+        assert!(err.contains("Get Proton"), "{err}");
     }
 
     #[test]
@@ -1053,6 +1657,92 @@ mod tests {
         assert_eq!(kind_of(Path::new("/opt/GE-Proton10-3/proton")), "proton");
         assert_eq!(kind_of(Path::new("/usr/bin/umu-run")), "umu");
         assert_eq!(kind_of(Path::new("/usr/bin/wine")), "wine");
+        assert_eq!(kind_of(Path::new("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine")), "crossover");
+        assert_eq!(kind_of(Path::new("/Applications/Game Porting Toolkit.app/Contents/Resources/wine/bin/wine64")), "gptk");
+        assert_eq!(kind_of(Path::new("/Users/me/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64")), "gptk");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detects_managed_crossover_whisky_and_launcher_wine_builds_on_macos() {
+        let root = std::env::temp_dir().join(format!("kryoto-mac-compat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let managed = root.join("compat");
+        let apps = root.join("Applications");
+        let home = root.join("home");
+
+        let mk = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            p
+        };
+
+        mk(managed.join("game-porting-toolkit-3.0-3/Game Porting Toolkit.app/Contents/Resources/wine/bin/wine64"));
+        mk(managed.join(".staging-incomplete/bin/wine64"));
+        let cx = apps.join("CrossOver.app");
+        mk(cx.join("Contents/SharedSupport/CrossOver/bin/wine"));
+        plist::Value::Dictionary({
+            let mut d = plist::Dictionary::new();
+            d.insert("CFBundleName".into(), "CrossOver".into());
+            d.insert("CFBundleShortVersionString".into(), "25.0".into());
+            d
+        })
+        .to_file_xml(cx.join("Contents/Info.plist"))
+        .unwrap();
+        let whisky_libs = home.join("Library/Application Support/com.isaacmarovitz.Whisky/Libraries");
+        mk(whisky_libs.join("Wine/bin/wine64"));
+        mk(home.join("Library/Application Support/heroic/tools/wine/Wine-Staging-11.23/Contents/Resources/wine/bin/wine64"));
+
+        let found = detect_mac_in(Some(&managed), Some(&home), std::slice::from_ref(&apps), &[]);
+        assert_eq!(found[0].name, "game-porting-toolkit-3.0-3");
+        assert!(found[0].managed);
+        assert_eq!(found[0].kind, "gptk");
+        assert!(found.iter().any(|t| t.name == "CrossOver 25.0" && t.kind == "crossover" && !t.managed));
+        assert!(found.iter().any(|t| t.name == "Whisky Wine" && t.kind == "gptk" && !t.managed));
+        assert!(found.iter().any(|t| t.name == "Wine-Staging-11.23" && t.kind == "wine"));
+        // resolve_tool also resolves an `.app` bundle path directly.
+        assert_eq!(
+            resolve_tool(Some(&cx.to_string_lossy()), &found).unwrap(),
+            Some(cx.join("Contents/SharedSupport/CrossOver/bin/wine"))
+        );
+
+        // Adding Wine Staging + DXVK-macOS puts Wine Staging ahead of bare GPTK.
+        let staging_wine = mk(managed.join("wine-staging-11.23-macos-x64/Wine Staging.app/Contents/Resources/wine/bin/wine"));
+        let found2 = detect_mac_in(Some(&managed), Some(&home), std::slice::from_ref(&apps), &[]);
+        assert_eq!(found2[0].name, "wine-staging-11.23-macos-x64");
+        assert_eq!(found2[0].path, staging_wine.to_string_lossy());
+        assert!(!has_d3dmetal(&staging_wine));
+        assert!(is_obsolete_managed_gptk(&managed.join("game-porting-toolkit-3.0-3/Game Porting Toolkit.app/Contents/Resources/wine/bin/wine64"), Some(&managed)));
+
+        let dxvk = managed.join("dxvk-macos/dxvk-macOS-async-v1.10.3-20230507-repack");
+        for (arch, dll) in [("x64", "d3d11.dll"), ("x64", "d3d10core.dll"), ("x32", "d3d11.dll"), ("x32", "d3d10core.dll")] {
+            let p = dxvk.join(arch).join(dll);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, format!("{arch}-{dll}")).unwrap();
+        }
+        let d9vk = managed.join("d9vk-macos/d9vk-macOS-async-v1.10.3-20250511");
+        for arch in ["x64", "x32"] {
+            let p = d9vk.join(arch).join("d3d9.dll");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, format!("{arch}-d3d9.dll")).unwrap();
+        }
+        let detected_dxvk = dxvk_dir_in(Some(&managed)).unwrap();
+        let detected_d9vk = d9vk_dir_in(Some(&managed)).unwrap();
+        assert_eq!(detected_dxvk, dxvk);
+        assert_eq!(detected_d9vk, d9vk);
+        let pfx = root.join("pfx");
+        assert_eq!(sync_dxvk_to_prefix(&pfx, Some(&detected_dxvk), Some(&detected_d9vk)).unwrap(), 6);
+        assert_eq!(sync_dxvk_to_prefix(&pfx, Some(&detected_dxvk), Some(&detected_d9vk)).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(pfx.join("drive_c/windows/system32/d3d11.dll")).unwrap(), "x64-d3d11.dll");
+        assert_eq!(std::fs::read_to_string(pfx.join("drive_c/windows/system32/d3d9.dll")).unwrap(), "x64-d3d9.dll");
+        assert_eq!(std::fs::read_to_string(pfx.join("drive_c/windows/syswow64/d3d10core.dll")).unwrap(), "x32-d3d10core.dll");
+        assert_eq!(std::fs::read_to_string(pfx.join("drive_c/windows/syswow64/d3d9.dll")).unwrap(), "x32-d3d9.dll");
+        assert_eq!(
+            first_tag_from_releases_page("Sikarugir-App/d9vk", r#"<a href="/Sikarugir-App/d9vk/releases/tag/v1.10.3-20250511">tag</a>"#),
+            Some("v1.10.3-20250511".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1071,6 +1761,9 @@ mod tests {
         assert!(steam_client_for(&mut of, &home).unwrap().contains("not installed"));
         assert!(!of.iter().any(|(k, _)| k == "STEAM_COMPAT_CLIENT_INSTALL_PATH"));
         // Steam installed: where it is, and its files in the prefix.
+        #[cfg(target_os = "macos")]
+        let steam = home.join("Library/Application Support/Steam");
+        #[cfg(not(target_os = "macos"))]
         let steam = home.join(".local/share/Steam");
         std::fs::create_dir_all(steam.join("legacycompat")).unwrap();
         std::fs::write(steam.join("legacycompat/steamclient64.dll"), b"64").unwrap();

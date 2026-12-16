@@ -63,6 +63,12 @@ pub struct LibraryGame {
     /// Linux: MangoHud's overlay for this game. None follows Settings >
     /// Compatibility; true or false is this game's own choice.
     pub mangohud: Option<bool>,
+    /// macOS: translate DirectX 9/10/11 via DXVK/D9VK. None follows Settings.
+    pub mac_dxvk: Option<bool>,
+    /// macOS: show Apple's Metal performance HUD. None follows Settings.
+    pub mac_metal_hud: Option<bool>,
+    /// macOS: route WineD3D through Vulkan/MoltenVK. None follows Settings.
+    pub mac_wined3d_vulkan: Option<bool>,
     /// The player changed its files (a mod, an online fix) and wants them left
     /// alone: no update is offered or fetched for it, and a repair left
     /// unfinished no longer stops Play. Reinstalling it clears this.
@@ -1788,6 +1794,79 @@ pub(crate) fn default_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<
     }
 }
 
+fn use_mac_dxvk(tool: Option<&Path>, enabled: bool, has_layer: bool) -> bool {
+    cfg!(target_os = "macos")
+        && enabled
+        && has_layer
+        && tool.is_some_and(|p| crate::compat::kind_of(p) != "crossover" && !crate::compat::has_d3dmetal(p))
+}
+
+fn mac_dll_overrides(has_dxvk: bool, has_d9vk: bool, dxvk_active: bool) -> String {
+    let mut dlls = Vec::new();
+    if dxvk_active {
+        if has_d9vk {
+            dlls.push("d3d9");
+        }
+        if has_dxvk {
+            dlls.push("d3d10core");
+            dlls.push("d3d11");
+        }
+    }
+    if dlls.is_empty() {
+        "winemenubuilder.exe=d".to_string()
+    } else {
+        format!("{}=n,b;winemenubuilder.exe=d", dlls.join(","))
+    }
+}
+
+fn mac_wine_env(
+    tool: Option<&Path>,
+    settings: &crate::settings::Settings,
+    game: &LibraryGame,
+    prefix: &Path,
+    dxvk_active: bool,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    // Suppress hot-loop Wine `fixme:` log spam (which contends on stderr pipes)
+    // while keeping `err:` lines for game_logs; user WINEDEBUG still wins.
+    env.push(("WINEDEBUG".to_string(), "fixme-all".to_string()));
+    if settings.mac_msync {
+        env.push(("WINEMSYNC".to_string(), "1".to_string()));
+        env.push(("WINEESYNC".to_string(), "1".to_string()));
+    }
+    if game.mac_metal_hud.unwrap_or(settings.mac_metal_hud) {
+        env.push(("MTL_HUD_ENABLED".to_string(), "1".to_string()));
+    }
+    if settings.mac_rosetta_avx {
+        env.push(("ROSETTA_ADVERTISE_AVX".to_string(), "1".to_string()));
+    }
+    let uses_moltenvk = tool.is_some_and(|p| crate::compat::kind_of(p) != "crossover" && !crate::compat::has_d3dmetal(p));
+    if uses_moltenvk {
+        // Tune MoltenVK for Apple Silicon parallel shader compilation and async
+        // Metal command buffer submission without stalling the CPU thread.
+        env.push(("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION".to_string(), "1".to_string()));
+        env.push(("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS".to_string(), "1".to_string()));
+        env.push(("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS".to_string(), "0".to_string()));
+        env.push(("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE".to_string(), "1".to_string()));
+        env.push(("MVK_CONFIG_LOG_LEVEL".to_string(), "1".to_string()));
+        if game.mac_wined3d_vulkan.unwrap_or(settings.mac_wined3d_vulkan) {
+            env.push(("WINE_D3D_CONFIG".to_string(), "renderer=vulkan".to_string()));
+        }
+    }
+    if dxvk_active {
+        env.push(("DXVK_ASYNC".to_string(), "1".to_string()));
+        env.push(("DXVK_LOG_PATH".to_string(), "none".to_string()));
+        env.push(("DXVK_LOG_LEVEL".to_string(), "none".to_string()));
+        env.push(("DXVK_STATE_CACHE_PATH".to_string(), prefix.join("dxvk-cache").to_string_lossy().into_owned()));
+    }
+    if tool.is_some_and(crate::compat::has_dxmt_support) {
+        env.push(("DXMT_SHADER_CACHE".to_string(), "1".to_string()));
+        env.push(("DXMT_SHADER_CACHE_PATH".to_string(), prefix.join("dxmt-cache").to_string_lossy().into_owned()));
+        env.push(("DXMT_LOG_PATH".to_string(), "none".to_string()));
+    }
+    env
+}
+
 /// The plan, and the compatibility tool it uses (for the game's log).
 pub(crate) fn plan_for<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, entry: Option<usize>) -> Result<(LaunchPlan, Option<PathBuf>), String> {
     let entry = match entry {
@@ -1800,25 +1879,34 @@ pub(crate) fn plan_for<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, entry
     let settings = crate::settings::load(app);
     let managed = crate::compat::managed_dir(app);
     let umu = crate::compat::umu_run(managed.as_deref());
+    let tool_path = tool_for(app, game, &settings)?;
+    let tool = tool_path.as_deref();
+    let dxvk_dir = cfg!(target_os = "macos").then(|| crate::compat::dxvk_macos_dir(app)).flatten();
+    let d9vk_dir = cfg!(target_os = "macos").then(|| crate::compat::d9vk_macos_dir(app)).flatten();
+    let dxvk_active = use_mac_dxvk(tool, game.mac_dxvk.unwrap_or(settings.mac_dxvk), dxvk_dir.is_some() || d9vk_dir.is_some());
     // Settings > Compatibility's switches, only when the tool is really there.
     let mut wrappers = Vec::new();
     let mut env = Vec::new();
     if !cfg!(windows) {
-        if settings.linux_gamemode {
-            wrappers.extend(crate::compat::on_path("gamemoderun").map(|p| p.to_string_lossy().into_owned()));
+        if cfg!(target_os = "linux") {
+            if settings.linux_gamemode {
+                wrappers.extend(crate::compat::on_path("gamemoderun").map(|p| p.to_string_lossy().into_owned()));
+            }
+            // The game's own choice in Properties, else the one in Settings.
+            if game.mangohud.unwrap_or(settings.linux_mangohud) {
+                wrappers.extend(crate::compat::on_path("mangohud").map(|p| p.to_string_lossy().into_owned()));
+            }
+            if settings.linux_fsr {
+                env.push(("WINE_FULLSCREEN_FSR".to_string(), "1".to_string()));
+            }
         }
-        // The game's own choice in Properties, else the one in Settings.
-        if game.mangohud.unwrap_or(settings.linux_mangohud) {
-            wrappers.extend(crate::compat::on_path("mangohud").map(|p| p.to_string_lossy().into_owned()));
-        }
-        if settings.linux_fsr {
-            env.push(("WINE_FULLSCREEN_FSR".to_string(), "1".to_string()));
+        if cfg!(target_os = "macos") {
+            env.extend(mac_wine_env(tool, &settings, game, &prefix, dxvk_active));
         }
         // Settings > Controller's remaps, for SDL, Wine and Proton.
         env.extend(crate::pad::game_env(app, &game.id));
     }
-    let tool_path = tool_for(app, game, &settings)?;
-    let tool = tool_path.as_deref();
+    let extra_overrides = cfg!(target_os = "macos").then(|| mac_dll_overrides(dxvk_dir.is_some(), d9vk_dir.is_some(), dxvk_active));
     let plan = launch::plan(&launch::PlanInput {
         install_dir: Path::new(&game.install_dir),
         executable: &game.executable,
@@ -1833,7 +1921,7 @@ pub(crate) fn plan_for<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, entry
         umu: umu.as_deref(),
         wrappers,
         env,
-        extra_overrides: None,
+        extra_overrides,
     })?;
     Ok((plan, tool_path))
 }
@@ -1847,10 +1935,37 @@ fn tool_for<R: Runtime>(app: &AppHandle<R>, game: &LibraryGame, settings: &crate
     crate::compat::resolve_tool(saved, &crate::compat::detect_in(crate::compat::managed_dir(app).as_deref()))
 }
 
+#[cfg(target_os = "macos")]
+fn ensure_crossover_bottle(tool: Option<&Path>, env: &[(String, String)]) {
+    let Some(bottle) = env.iter().find(|(k, _)| k == "CX_BOTTLE").map(|(_, v)| v.as_str()) else { return };
+    let Some(root) = env.iter().find(|(k, _)| k == "CX_BOTTLE_PATH").map(|(_, v)| Path::new(v)) else { return };
+    let dir = root.join(bottle);
+    if dir.join("cxbottle.conf").is_file() {
+        return;
+    }
+    if let Some(cxbottle) = tool.and_then(|t| t.parent()).map(|d| d.join("cxbottle")).filter(|p| p.is_file()) {
+        for template in ["win10", "win64"] {
+            let out = std::process::Command::new(&cxbottle)
+                .args(["--create", "--bottle", bottle, "--template", template])
+                .env("CX_BOTTLE_PATH", root)
+                .output();
+            if out.is_ok_and(|o| o.status.success()) && dir.join("cxbottle.conf").is_file() {
+                crate::logging::info("library", &format!("created CrossOver bottle {bottle} ({template})"));
+                return;
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("cxbottle.conf"), "[Bottle]\n\"Encoding\" = \"utf-8\"\n");
+}
+
 /// The exact line Play would run, for the Properties window.
 #[tauri::command(async)]
 pub fn game_launch_preview(app: AppHandle, game: LibraryGame, entry: Option<usize>) -> Result<String, String> {
     let (mut plan, tool) = plan_for(&app, &game, entry)?;
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && plan.program != plan.exe && !crate::compat::has_rosetta() {
+        return Err("Rosetta 2 is required to run Windows games on Apple Silicon Macs. Open Terminal and run: softwareupdate --install-rosetta".into());
+    }
     if cfg!(target_os = "linux") && tool.as_deref().is_some_and(|p| crate::compat::kind_of(p) == "proton") {
         if let Some(script) = sync_proton_script(&app, &game)? {
             crate::proton_script::use_script(&mut plan, &script)?;
@@ -1936,14 +2051,37 @@ fn launch_reserved(app: AppHandle, id: String, entry: Option<usize>, join_lobby:
         }
     }
     if !cfg!(windows) {
-        let settings = crate::settings::load(&app);
+        let mut settings = crate::settings::load(&app);
         let managed = crate::compat::managed_dir(&app);
-        // Recover the broken ARM install left by earlier releases if it is
-        // Kryoto's own tool and there is no usable replacement on the PC.
+        // Recover missing managed runtimes or obsolete bare GPTK installs
+        // (lacking D3DMetal.framework) by fetching Wine Staging + DXVK-macOS.
         let mut tool = tool_for(&app, &game, &settings);
         let saved = game.compat_tool.as_deref().or(settings.default_compat_tool.as_deref());
-        if tool.is_err() && saved.is_some_and(|p| managed.as_ref().is_some_and(|m| Path::new(p).starts_with(m))) {
-            tauri::async_runtime::block_on(crate::compat::compat_install(app.clone()))?;
+        let saved_in_managed = saved.is_some_and(|p| managed.as_ref().is_some_and(|m| Path::new(p).starts_with(m)));
+        let mac_needs_runtime = cfg!(target_os = "macos")
+            && !launch::is_shell_script(&game.executable)
+            && match &tool {
+                Ok(None) => true,
+                Ok(Some(p)) => {
+                    crate::compat::is_obsolete_managed_gptk(p, managed.as_deref())
+                        || (game.mac_dxvk.unwrap_or(settings.mac_dxvk)
+                            && crate::compat::kind_of(p) != "crossover"
+                            && !crate::compat::has_d3dmetal(p)
+                            && crate::compat::dxvk_macos_dir(&app).is_none())
+                }
+                Err(_) => saved_in_managed,
+            };
+        if mac_needs_runtime || (tool.is_err() && saved_in_managed) {
+            let installed = tauri::async_runtime::block_on(crate::compat::compat_install(app.clone()))?;
+            if game.compat_tool.is_none()
+                && settings.default_compat_tool.as_deref().is_some_and(|s| {
+                    let p = Path::new(s);
+                    !p.exists() || crate::compat::is_obsolete_managed_gptk(p, managed.as_deref())
+                })
+            {
+                settings.default_compat_tool = Some(installed.path);
+                let _ = crate::settings::write(&app, &settings);
+            }
             tool = tool_for(&app, &game, &settings);
         }
         if tool?.is_some_and(|p| crate::compat::kind_of(&p) == "proton") && crate::compat::umu_run(managed.as_deref()).is_none() {
@@ -1954,6 +2092,9 @@ fn launch_reserved(app: AppHandle, id: String, entry: Option<usize>, join_lobby:
         return Err("Launch cancelled.".into());
     }
     let (mut plan, tool) = plan_for(&app, &game, entry)?;
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && plan.program != plan.exe && !crate::compat::has_rosetta() {
+        return Err("Rosetta 2 is required to run Windows games on Apple Silicon Macs. Open Terminal and run: softwareupdate --install-rosetta".into());
+    }
     crate::repair::can_launch(&app, &game)?;
     // From a game invite: start straight into the host's Steam lobby.
     if let Some(arg) = join_lobby.as_deref().and_then(crate::lobbies::connect_arg) {
@@ -2019,6 +2160,28 @@ fn launch_reserved(app: AppHandle, id: String, entry: Option<usize>, join_lobby:
     if let Some(prefix) = plan.env.iter().find(|(k, _)| k == "WINEPREFIX" || k == "STEAM_COMPAT_DATA_PATH") {
         std::fs::create_dir_all(&prefix.1).map_err(|e| format!("Could not create the game's compatibility prefix: {e}"))?;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(prefix) = plan.env.iter().find(|(k, _)| k == "WINEPREFIX").map(|(_, v)| v.clone()) {
+        let pfx = Path::new(&prefix);
+        let settings = crate::settings::load(&app);
+        let dxvk_dir = crate::compat::dxvk_macos_dir(&app);
+        let d9vk_dir = crate::compat::d9vk_macos_dir(&app);
+        if use_mac_dxvk(tool.as_deref(), game.mac_dxvk.unwrap_or(settings.mac_dxvk), dxvk_dir.is_some() || d9vk_dir.is_some()) {
+            let _ = std::fs::create_dir_all(pfx.join("dxvk-cache"));
+            match crate::compat::sync_dxvk_to_prefix(pfx, dxvk_dir.as_deref(), d9vk_dir.as_deref()) {
+                Ok(n) if n > 0 => crate::logging::info("compat", &format!("synced {n} DXVK/D9VK DLL(s) into {}", game.title)),
+                Ok(_) => {}
+                Err(e) => crate::logging::warn("compat", &format!("DXVK prefix sync skipped for {}: {e}", game.title)),
+            }
+        }
+        if tool.as_deref().is_some_and(crate::compat::has_dxmt_support) {
+            let _ = std::fs::create_dir_all(pfx.join("dxmt-cache"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if tool.as_deref().is_some_and(|t| crate::compat::kind_of(t) == "crossover") {
+        ensure_crossover_bottle(tool.as_deref(), &plan.env);
+    }
     // Online-Fix and Kryoto Online under Proton: Steam's client files (compat.rs).
     let steam_note = if cfg!(target_os = "linux") && tool.as_deref().is_some_and(|p| crate::compat::kind_of(p) == "proton") {
         std::env::var_os("HOME").and_then(|home| crate::compat::steam_client_for(&mut plan.env, Path::new(&home)))
@@ -2073,6 +2236,11 @@ fn launch_reserved(app: AppHandle, id: String, entry: Option<usize>, join_lobby:
     }
     let before = crate::handoff::existing();
     session.track(Path::new(&game.install_dir), &before);
+    #[cfg(unix)]
+    let wine_session = data_dir(&app)
+        .ok()
+        .and_then(|d| crate::wine_session::WineSession::prepare(&plan, tool.as_deref(), &d.join("prefixes"), Path::new(&game.install_dir)).transpose())
+        .transpose()?;
     // Properties > General: this game always starts elevated.
     #[cfg(windows)]
     let spawned = if game.run_as_admin {
@@ -2190,6 +2358,10 @@ fn launch_reserved(app: AppHandle, id: String, entry: Option<usize>, join_lobby:
                 log.note(why);
             }
             log.finish(code, seconds, followed);
+        }
+        #[cfg(unix)]
+        if let Some(ws) = wine_session {
+            ws.cleanup();
         }
         if let Some(state) = app.try_state::<Running>() {
             if let Ok(mut m) = state.0.lock() {
@@ -2945,6 +3117,62 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         assert!(super::load(app.handle()).unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_dxvk_and_wine_env_tune_wine_but_skip_crossover_and_d3dmetal() {
+        let root = std::env::temp_dir().join(format!("kryoto-dxvk-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let wine = root.join("Wine Staging.app/Contents/Resources/wine/bin/wine");
+        let gptk_d3dmetal = root.join("Game Porting Toolkit.app/Contents/Resources/wine/bin/wine64");
+        let cx = root.join("CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine");
+        std::fs::create_dir_all(root.join("Game Porting Toolkit.app/Contents/Resources/wine/lib/external/D3DMetal.framework")).unwrap();
+        std::fs::create_dir_all(wine.parent().unwrap()).unwrap();
+        std::fs::write(root.join("Wine Staging.app/Contents/Resources/wine/dxmt_extescape"), "").unwrap();
+
+        let settings = crate::settings::Settings::default();
+        assert!(super::use_mac_dxvk(Some(&wine), settings.mac_dxvk, true));
+        assert!(!super::use_mac_dxvk(Some(&cx), settings.mac_dxvk, true));
+        assert!(!super::use_mac_dxvk(Some(&gptk_d3dmetal), settings.mac_dxvk, true));
+        assert!(!super::use_mac_dxvk(Some(&wine), settings.mac_dxvk, false));
+        assert!(!super::use_mac_dxvk(Some(&wine), false, true));
+
+        assert_eq!(super::mac_dll_overrides(true, true, true), "d3d9,d3d10core,d3d11=n,b;winemenubuilder.exe=d");
+        assert_eq!(super::mac_dll_overrides(true, false, true), "d3d10core,d3d11=n,b;winemenubuilder.exe=d");
+        assert_eq!(super::mac_dll_overrides(false, true, true), "d3d9=n,b;winemenubuilder.exe=d");
+        assert_eq!(super::mac_dll_overrides(true, true, false), "winemenubuilder.exe=d");
+
+        let mut game = super::LibraryGame::default();
+        let env: std::collections::HashMap<_, _> = super::mac_wine_env(Some(&wine), &settings, &game, &root.join("pfx"), true)
+            .into_iter()
+            .collect();
+        assert_eq!(env.get("WINEDEBUG").map(String::as_str), Some("fixme-all"));
+        assert_eq!(env.get("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS").map(String::as_str), Some("0"));
+        assert_eq!(env.get("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE").map(String::as_str), Some("1"));
+        assert_eq!(env.get("WINE_D3D_CONFIG").map(String::as_str), Some("renderer=vulkan"));
+        assert_eq!(env.get("DXVK_ASYNC").map(String::as_str), Some("1"));
+        assert_eq!(env.get("DXVK_LOG_LEVEL").map(String::as_str), Some("none"));
+        assert_eq!(env.get("DXMT_SHADER_CACHE").map(String::as_str), Some("1"));
+
+        game.mac_wined3d_vulkan = Some(false);
+        game.mac_metal_hud = Some(true);
+        let env_game: std::collections::HashMap<_, _> = super::mac_wine_env(Some(&wine), &settings, &game, &root.join("pfx"), false)
+            .into_iter()
+            .collect();
+        assert!(!env_game.contains_key("WINE_D3D_CONFIG"));
+        assert!(!env_game.contains_key("DXVK_ASYNC"));
+        assert_eq!(env_game.get("MTL_HUD_ENABLED").map(String::as_str), Some("1"));
+
+        let cx_env: std::collections::HashMap<_, _> = super::mac_wine_env(Some(&cx), &settings, &game, &root.join("pfx"), false)
+            .into_iter()
+            .collect();
+        assert!(!cx_env.contains_key("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS"));
+        assert!(!cx_env.contains_key("WINE_D3D_CONFIG"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }
